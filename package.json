@@ -47,6 +47,7 @@
     "pdl:test-mechanics-conformance": "node build && node dist/pdl/conformance/run && mocha test/pdl/conformance/mechanics.js",
     "pdl:simulate": "node build && node dist/pdl/cli/simulate-matchup",
     "pdl:simulate-fixed": "node build && node dist/pdl/cli/simulate-fixed-matchup",
+    "pdl:simulate-playoffs": "node build && node dist/pdl/cli/simulate-playoffs",
     "pdl:explore-ablation": "node build && node dist/pdl/cli/explore-ablation",
     "pdl:experiment": "node build && node dist/pdl/cli/experiment",
     "pdl:play-bot": "node build && node dist/pdl/cli/play-bot",
