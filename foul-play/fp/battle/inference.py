@@ -192,6 +192,11 @@ def check_speed_ranges(battle, msg_lines):
         and moves[0][0].startswith(battle.opponent.name)
         and moves[0][1][constants.ID] != "pursuit"
     ):
+        if (
+            not battle.user.last_selected_move
+            or normalize_name(battle.user.last_selected_move.move) not in all_move_json
+        ):
+            return
         moves.append(
             (
                 "{}a: {}".format(battle.opponent.name, battle.user.active.name),

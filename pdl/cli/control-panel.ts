@@ -285,7 +285,7 @@ async function startShowdown(): Promise<void> {
 		showdown = null;
 		panelNotice = `Panel-managed Showdown stopped${lastShowdownExit ? ` (${lastShowdownExit})` : ''}.`;
 	});
-	const timeoutLimit = IS_CLOUD_CONSTRAINED ? 35_000 : 10_000;
+	const timeoutLimit = IS_CLOUD_CONSTRAINED ? 35_000 : 25_000;
 	const deadline = Date.now() + timeoutLimit;
 	while (Date.now() < deadline) {
 		if (await portIsOpen(SHOWDOWN_PORT)) {
@@ -340,15 +340,18 @@ async function startBot(start: ControlStart): Promise<void> {
 	const teamPath = teamMode === 'random'
 		? saveRandomBotTeamsDir(teamKey)
 		: saveControlBotTeam(start.teamExport, teamKey);
-	const searchTimeMs = IS_CLOUD_CONSTRAINED ? '150' : '250';
+	const searchTimeMs = IS_CLOUD_CONSTRAINED ? '300' : '1000';
+	const searchThreads = IS_CLOUD_CONSTRAINED ? '1' : '2';
 	// INFO is required because startup detection watches for "Waiting for a gen9pdls4 challenge".
 	const logLevel = 'INFO';
 	const startedBot = spawnCollected(python, [
 		'run.py', '--websocket-uri', `ws://127.0.0.1:${SHOWDOWN_PORT}/showdown/websocket`,
 		'--ps-username', psUsername, '--bot-mode', 'accept_challenge', '--pokemon-format', PDL_FORMAT_ID,
-		'--pdl-belief-data', BELIEF_PATH, '--pdl-team-id', teamKey, '--belief-zero-policy', 'restore', '--team-name', teamPath,
+		'--pdl-belief-data', BELIEF_PATH, '--pdl-team-id', teamKey, '--belief-engine', 'posterior',
+		'--belief-zero-policy', 'restore', '--team-name', teamPath,
 		'--room-name', 'lobby',
-		'--local-no-security', '--search-time-ms', searchTimeMs, '--run-count', String(start.matches), '--log-level', logLevel,
+		'--local-no-security', '--search-time-ms', searchTimeMs, '--search-threads', searchThreads,
+		'--run-count', String(start.matches), '--log-level', logLevel,
 		'--offline-runtime', '--search-engine', 'mcts', '--action-policy', 'argmax',
 	], FOUL_ROOT, () => {
 		if (activeBots.get(teamKey)?.child === startedBot) {
@@ -367,7 +370,7 @@ async function startBot(start: ControlStart): Promise<void> {
 		startedAt: Date.now(),
 	});
 
-	const timeoutLimit = IS_CLOUD_CONSTRAINED ? 35_000 : 10_000;
+	const timeoutLimit = IS_CLOUD_CONSTRAINED ? 35_000 : 25_000;
 	const deadline = Date.now() + timeoutLimit;
 	while (Date.now() < deadline) {
 		if (/Waiting for a gen9pdls4 challenge/.test(startedBot.stdout)) {

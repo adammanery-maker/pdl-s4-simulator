@@ -117,13 +117,13 @@ def battler_to_poke_engine_side(
     if battler.last_used_move.move.startswith("switch "):
         last_used_move = "switch:0"
     elif battler.last_used_move.move:
-        pkmn_moves = [m.name for m in battler.active.moves]
+        pkmn_moves = [m.name for m in battler.active.moves][:4]
         for i, move in enumerate(pkmn_moves):
-            if move == battler.last_used_move.move:
+            if move == battler.last_used_move.move and i < 4:
                 last_used_move = "move:{}".format(i)
                 break
         else:
-            last_used_move = "move:0"
+            last_used_move = "move:none"
 
     # substitute health can't be known with certainty but the client can keep track of if the substitute was hit
     # to approximate: the substitute health is 1/10 of the pokemon's max_hp if it was hit, 1/4 if it wasn't
@@ -348,6 +348,10 @@ def poke_engine_get_damage_rolls(
         side_one_move = "switch"
     if side_two_move.startswith("switch"):
         side_two_move = "switch"
+
+    active_user_moves = [m.name for m in battle.user.active.moves] if battle.user.active else []
+    if side_one_move != "switch" and side_one_move != "none" and side_one_move not in active_user_moves:
+        return [0], [0]
 
     state = battle_to_poke_engine_state(battle)
 

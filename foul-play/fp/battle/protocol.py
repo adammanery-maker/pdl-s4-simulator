@@ -1653,9 +1653,12 @@ def immune(battle, split_msg):
         "zoroark"
     ) or side.find_pokemon_in_reserves("zoroarkhisui")
 
-    expected_damage_rolls, _ = poke_engine_get_damage_rolls(
-        deepcopy(battle), battle.user.last_used_move.move, "none", True
-    )
+    try:
+        expected_damage_rolls, _ = poke_engine_get_damage_rolls(
+            deepcopy(battle), battle.user.last_used_move.move, "none", True
+        )
+    except BaseException:
+        expected_damage_rolls = []
 
     # Zoroark checks
     if (
@@ -2412,7 +2415,7 @@ def process_battle_updates(battle: Battle):
                 active.publicly_known_moves.update(added_moves)
 
         if action == "move" and is_opponent(battle, split_msg):
-            if normalize_name(split_msg[3].strip()) == constants.HIDDEN_POWER:
+            if normalize_name(split_msg[3].strip()) == constants.HIDDEN_POWER and i + 1 < len(msg_lines):
                 check_opponent_hiddenpower(battle, msg_lines[i + 1])
             check_choicescarf(battle, msg_lines)
             damage_dealt = get_damage_dealt(battle, split_msg, msg_lines[i + 1 :])
