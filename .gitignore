@@ -43,6 +43,7 @@ tools/set-import/*.js
 
 tmp/**/*
 *.lock
+!poke-engine/Cargo.lock
 *.DS_Store
 *.swp
 *.out

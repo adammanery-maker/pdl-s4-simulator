@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /build/poke-engine
 COPY poke-engine ./
 RUN pip3 install --no-cache-dir --break-system-packages maturin && \
-    maturin build --release --manifest-path poke-engine-py/Cargo.toml --interpreter python3 --out /wheels --features poke-engine/terastallization --no-default-features
+    maturin build --release --locked --manifest-path poke-engine-py/Cargo.toml --interpreter python3 --out /wheels --features poke-engine/terastallization --no-default-features
 
 # Stage 2: Build Pokémon Showdown + PDL S4 Control Panel TypeScript
 FROM node:20-bookworm-slim AS node-build
