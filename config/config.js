@@ -86,7 +86,7 @@ exports.proxyip = false;
 
 // subprocesses - the number of child processes to use for various tasks.
 //   Can be set to `0` instead of `{...}` to stop using subprocesses, if you're running out of RAM.
-exports.subprocesses = {
+exports.subprocesses = process.env.CLOUD_CONSTRAINED === 'true' ? 0 : {
 	/**
 	 * network - the number of networking child processes to spawn
 	 *   This should be no greater than the number of threads available on your

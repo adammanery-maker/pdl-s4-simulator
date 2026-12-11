@@ -66,8 +66,8 @@ trap shutdown SIGINT SIGTERM SIGHUP
 
 # 1. Start Pokémon Showdown Server in background (skip runtime rebuild since image is pre-built)
 mkdir -p logs/repl logs/chat logs/modlog logs/tickets
-echo "[Showdown] Starting Pokémon Showdown on port $SHOWDOWN_PORT with Gen 9 PDL S4 format (heap clamped to 160MB)..."
-node --max-old-space-size=160 pokemon-showdown start --skip-build --no-security "$SHOWDOWN_PORT" &
+echo "[Showdown] Starting Pokémon Showdown on port $SHOWDOWN_PORT with Gen 9 PDL S4 format (heap clamped to 256MB)..."
+node --max-old-space-size=256 pokemon-showdown start --skip-build --no-security "$SHOWDOWN_PORT" &
 SHOWDOWN_PID=$!
 
 # Wait up to 45 seconds for Showdown to bind socket

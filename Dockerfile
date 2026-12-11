@@ -54,7 +54,7 @@ RUN chmod +x /app/simulator/docker-entrypoint.sh && \
     chmod -R 777 /app /tmp
 
 ENV NODE_ENV=production \
-    NODE_OPTIONS="--max-old-space-size=160" \
+    NODE_OPTIONS="--max-old-space-size=256" \
     CLOUD_CONSTRAINED=true \
     SHOWDOWN_PORT=8000 \
     PANEL_PORT=7860 \
