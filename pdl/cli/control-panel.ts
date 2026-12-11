@@ -247,8 +247,14 @@ function spawnCollected(command: string, args: string[], cwd: string, onExit: ()
 	let stderr = '';
 	child.stdout.setEncoding('utf8');
 	child.stderr.setEncoding('utf8');
-	child.stdout.on('data', chunk => { stdout += chunk; });
-	child.stderr.on('data', chunk => { stderr += chunk; });
+	child.stdout.on('data', chunk => {
+		stdout += chunk;
+		if (stdout.length > 16384) stdout = stdout.slice(-8192);
+	});
+	child.stderr.on('data', chunk => {
+		stderr += chunk;
+		if (stderr.length > 16384) stderr = stderr.slice(-8192);
+	});
 	child.once('close', onExit);
 	return { child, get stdout() { return stdout; }, get stderr() { return stderr; } };
 }
@@ -335,7 +341,8 @@ async function startBot(start: ControlStart): Promise<void> {
 		? saveRandomBotTeamsDir(teamKey)
 		: saveControlBotTeam(start.teamExport, teamKey);
 	const searchTimeMs = IS_CLOUD_CONSTRAINED ? '150' : '250';
-	const logLevel = IS_CLOUD_CONSTRAINED ? 'WARNING' : 'INFO';
+	// INFO is required because startup detection watches for "Waiting for a gen9pdls4 challenge".
+	const logLevel = 'INFO';
 	const startedBot = spawnCollected(python, [
 		'run.py', '--websocket-uri', `ws://127.0.0.1:${SHOWDOWN_PORT}/showdown/websocket`,
 		'--ps-username', psUsername, '--bot-mode', 'accept_challenge', '--pokemon-format', PDL_FORMAT_ID,
