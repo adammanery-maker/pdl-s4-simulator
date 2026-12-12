@@ -777,3 +777,31 @@ def test_sun_v2_generalizes_to_greg_venusaur_and_charizard():
     assert out_noop == support_noop
 
 
+def test_sun_v2_primary_abuser_uses_post_sr_hp_for_multi_abuser_teams():
+    from fp.pdl.sun_policy import _find_primary_sun_abuser
+
+    # Chipped Venusaur (40% HP - 12.5% SR = 27.5% < 35%) yields to healthy Boots Charizard (100% post-SR)
+    battle = _battle(active="milotic", turn=8, sun=True)
+    venusaur = _pokemon("venusaur")
+    venusaur.ability = "chlorophyll"
+    venusaur.hp = 40
+    venusaur.max_hp = 100
+    venusaur.types = ["grass", "poison"]
+    charizard = _pokemon("charizard")
+    charizard.ability = "solarpower"
+    charizard.hp = 100
+    charizard.max_hp = 100
+    charizard.types = ["fire", "flying"]
+    charizard.item = "heavydutyboots"
+    battle.user.reserve = [venusaur, charizard]
+
+    assert _find_primary_sun_abuser(battle.user, own_sr=False).name == "venusaur"
+    assert _find_primary_sun_abuser(battle.user, own_sr=True).name == "charizard"
+
+    # Without Boots, 45% HP Charizard dies to 50% SR (0% post-SR), so Venusaur stays primary
+    charizard.item = "choicespecs"
+    charizard.hp = 45
+    assert _find_primary_sun_abuser(battle.user, own_sr=True).name == "venusaur"
+
+
+

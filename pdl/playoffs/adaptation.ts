@@ -192,6 +192,7 @@ export function parseBattleTelemetry(protocol: string): ParsedGameTelemetry {
 	const observedP2: Record<string, ObservedSpeciesEvidence> = {};
 	const seenP1 = new Set<string>();
 	const seenP2 = new Set<string>();
+	const trickedItems = new Set<string>();
 
 	const ensureObs = (side: 'p1' | 'p2', species: string) => {
 		const store = side === 'p1' ? observedP1 : observedP2;
@@ -246,17 +247,51 @@ export function parseBattleTelemetry(protocol: string): ParsedGameTelemetry {
 		}
 
 		if ((tag === '-item' || tag === '-enditem') && side) {
+			const rest = fields.slice(4).join('|');
 			const species = activeBySide[side] || actor;
 			const itemId = toID(fields[3] || '');
-			bump(ensureObs(side, species).items, itemId);
+			// Don't attribute Tricked/Switcheroo'd/stolen items to the recipient's starting set
+			if (tag === '-item' && /\[from\]\s*move:\s*(?:Trick|Switcheroo|Bestow|Thief|Covet)\b/i.test(rest)) {
+				trickedItems.add(`${side}:${species}:${itemId}`);
+				continue;
+			}
+			if (!trickedItems.has(`${side}:${species}:${itemId}`)) {
+				bump(ensureObs(side, species).items, itemId);
+			}
 			continue;
 		}
 
 		if (tag === '-ability' && side) {
+			const rest = fields.slice(4).join('|');
+			if (/\[from\]\s*move:\s*(?:Skill Swap|Role Play|Entrainment|Worry Seed|Simple Beam|Gastro Acid)\b/i.test(rest)) {
+				continue;
+			}
 			const species = activeBySide[side] || actor;
 			const abilId = toID(fields[3] || '');
 			bump(ensureObs(side, species).abilities, abilId);
 			continue;
+		}
+
+		// Capture passive item/ability reveals like `[from] item: Leftovers` or `[from] ability: Solar Power`
+		const fromField = fields.find(f => f.startsWith('[from] '));
+		if (fromField) {
+			const ofField = fields.find(f => f.startsWith('[of] '));
+			const ofMatch = ofField ? /^\[of\]\s*(p[12])(?:a)?:\s*(.+)$/.exec(ofField) : null;
+			const ownerSide = (ofMatch?.[1] as 'p1' | 'p2' | undefined) || side;
+			if (ownerSide) {
+				const ownerSpecies = activeBySide[ownerSide] || toID(ofMatch?.[2] || '') || actor;
+				if (ownerSpecies) {
+					const itemMatch = /^\[from\]\s*item:\s*(.+)$/.exec(fromField);
+					if (itemMatch) {
+						const itemId = toID(itemMatch[1]);
+						if (!trickedItems.has(`${ownerSide}:${ownerSpecies}:${itemId}`)) {
+							bump(ensureObs(ownerSide, ownerSpecies).items, itemId);
+						}
+					}
+					const abilMatch = /^\[from\]\s*ability:\s*(.+)$/.exec(fromField);
+					if (abilMatch) bump(ensureObs(ownerSide, ownerSpecies).abilities, toID(abilMatch[1]));
+				}
+			}
 		}
 
 		if (tag === '-terastallize' && side) {

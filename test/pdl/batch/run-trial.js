@@ -131,7 +131,8 @@ describe('PDL local simulation process runner', () => {
 			'--protocol-log-path', '/tmp/p1.protocol', '--local-no-security', '--offline-runtime',
 			'--search-engine', 'mcts', '--action-policy', 'argmax',
 			'--belief-engine', 'legacy',
-			'--search-time-ms', '100', '--search-parallelism', '2', '--run-count', '1', '--log-level', 'INFO',
+			'--pdl-weather-eval', 'on',
+			'--search-time-ms', '100', '--search-parallelism', '2', '--search-threads', '1', '--run-count', '1', '--log-level', 'INFO',
 			'--user-to-challenge', 'PDL Sim pair-0001 p2',
 		]);
 	});

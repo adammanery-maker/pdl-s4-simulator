@@ -92,6 +92,7 @@ def test_select_move_near_best_sample_ratio_and_argmax_default(monkeypatch):
 
 
 def test_config_rejects_invalid_near_best_sample_ratio(monkeypatch):
+    saved_state = dict(FoulPlayConfig.__dict__)
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -103,8 +104,12 @@ def test_config_rejects_invalid_near_best_sample_ratio(monkeypatch):
             "--near-best-sample-ratio", "1.5",
         ],
     )
-    with pytest.raises(ValueError, match="--near-best-sample-ratio"):
-        FoulPlayConfig.configure()
+    try:
+        with pytest.raises(ValueError, match="--near-best-sample-ratio"):
+            FoulPlayConfig.configure()
+    finally:
+        FoulPlayConfig.__dict__.clear()
+        FoulPlayConfig.__dict__.update(saved_state)
 
 
 def test_seeded_near_best_sampling_is_deterministic_across_matching_seeds(monkeypatch):

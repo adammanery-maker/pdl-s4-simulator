@@ -31,7 +31,7 @@ describe('PDL local simulation trial artifacts', () => {
 		assert.equal(readFileSync(artifact.p2TeamPath, 'utf8'), 'Connor export');
 		assert.equal(existsSync(artifact.resultPath), false);
 		const publicManifest = JSON.parse(readFileSync(artifact.manifestPath, 'utf8'));
-		assert.equal(publicManifest.metadata.runtime.id, 'pdl-s4-foul-play-showdown-local-v2');
+		assert.equal(publicManifest.metadata.runtime.id, 'pdl-s4-foul-play-showdown-local-v6');
 		assert.equal(publicManifest.schemaVersion, 2);
 		assert.equal(JSON.stringify(publicManifest).includes('Adam-packed'), false);
 		assert.equal(JSON.stringify(publicManifest).includes('Adam export'), false);

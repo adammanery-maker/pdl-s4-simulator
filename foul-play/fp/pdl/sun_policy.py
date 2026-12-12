@@ -271,7 +271,7 @@ def _is_sun_abuser(pkmn) -> bool:
     return not ability and normalize_name(getattr(pkmn, "name", "")) == "scovillain"
 
 
-def _find_primary_sun_abuser(battler):
+def _find_primary_sun_abuser(battler, *, own_sr: bool = False):
     active = getattr(battler, "active", None)
     candidates = [
         pkmn for pkmn in [active, *getattr(battler, "reserve", [])] if _is_sun_abuser(pkmn)
@@ -283,11 +283,16 @@ def _find_primary_sun_abuser(battler):
         candidates = non_setters
     if active in candidates:
         return active
+
+    def _effective_entry_hp(p) -> float:
+        raw_hp = float(p.hp) / float(p.max_hp)
+        return max(0.0, raw_hp - (_sr_chip_fraction(p) if own_sr else 0.0))
+
     candidates.sort(
         key=lambda p: (
-            (float(p.hp) / float(p.max_hp)) >= 0.35,
+            _effective_entry_hp(p) >= 0.35,
             normalize_name(getattr(p, "ability", "") or "") != "solarpower",
-            float(p.hp) / float(p.max_hp),
+            _effective_entry_hp(p),
         ),
         reverse=True,
     )
@@ -358,7 +363,8 @@ def analyze_sun_safety(
     ):
         return None
 
-    abuser = _find_primary_sun_abuser(battle.user)
+    own_sr = bool(battle.user.side_conditions.get(constants.STEALTH_ROCK, 0))
+    abuser = _find_primary_sun_abuser(battle.user, own_sr=own_sr)
     if abuser is None:
         return {"abuser_alive": False, "scovillain_alive": False}
 
@@ -366,7 +372,6 @@ def analyze_sun_safety(
     active = battle.user.active
     abuser_is_active = normalize_name(getattr(active, "name", "")) == abuser_species
     abuser_hp_pct = float(abuser.hp) / float(abuser.max_hp)
-    own_sr = bool(battle.user.side_conditions.get(constants.STEALTH_ROCK, 0))
     sr_chip = _sr_chip_fraction(abuser) if (not abuser_is_active and own_sr) else 0.0
     abuser_after_sr_hp_pct = max(0.0, abuser_hp_pct - sr_chip)
 
@@ -638,7 +643,7 @@ def _apply_sun_v2(
                 if pivot in eligible:
                     _boost(pivot, 2.2, "safe_slow_pivot_handoff")
         elif max_dmg <= 0.25 * abuser_after_sr:
-            for pivot in ("uturn", "voltswitch"):
+            for pivot in ("uturn", "voltswitch", "flipturn"):
                 if pivot in eligible:
                     _boost(pivot, 1.8, "safe_fast_pivot_handoff")
 

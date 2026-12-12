@@ -331,7 +331,7 @@ async def handle_team_preview(battle, ps_websocket_client):
                 choice_digit, "".join(str(x) for x in team_list_indexes), battle.rqid
             )
         ]
-        logger.info("Forced team preview lead: slot %d (%s)", choice_digit, pkmn_name)
+        logger.info(f"Forced team preview lead: slot {choice_digit} ({pkmn_name})")
         await ps_websocket_client.send_message(battle.battle_tag, message)
         return
 

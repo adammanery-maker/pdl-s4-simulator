@@ -205,7 +205,7 @@ export function foulPlayArguments(input: FoulPlayArgumentsInput): string[] {
 		'--pokemon-format', 'gen9pdls4', '--pdl-belief-data', input.beliefPath,
 		'--pdl-team-id', input.teamId, '--belief-zero-policy', 'restore', '--team-name', input.teamPath,
 		'--protocol-log-path', input.protocolPath, '--local-no-security',
-		'--pdl-decision-bundle-path', input.decisionBundlePath,
+		...(input.decisionBundlePath ? ['--pdl-decision-bundle-path', input.decisionBundlePath] : []),
 		'--offline-runtime', '--search-engine', 'mcts', '--action-policy', 'argmax',
 		'--belief-engine', input.beliefEngine || 'legacy',
 		'--pdl-weather-eval', 'on',

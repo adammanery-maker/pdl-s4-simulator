@@ -106,7 +106,7 @@ class TestBattleToPokeEngineState:
         assert evaluator_metadata() == (
             "poke-engine",
             "0.0.48",
-            "genx-static-v0.0.48-boost-relevance-v1",
+            "genx-static-v0.0.48-weather-v1-mech-v1",
         )
         assert evaluator_source()
         assert evaluator_fingerprint() == EXPECTED_EVALUATOR_SHA256
