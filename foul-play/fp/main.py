@@ -45,7 +45,12 @@ async def run_foul_play():
     if FoulPlayConfig.offline_runtime:
         from fp.offline import enable_loopback_only_network
 
-        enable_loopback_only_network(FoulPlayConfig.websocket_uri)
+        extra_uris = (
+            (FoulPlayConfig.pdl_prior_server,)
+            if getattr(FoulPlayConfig, "pdl_prior_server", None)
+            else ()
+        )
+        enable_loopback_only_network(FoulPlayConfig.websocket_uri, extra_loopback_uris=extra_uris)
     init_logging(FoulPlayConfig.log_level, FoulPlayConfig.log_to_file)
     if FoulPlayConfig.format_spec.pdl_s4:
         from fp.runtime_contract import runtime_contract
@@ -113,6 +118,8 @@ async def run_foul_play():
         if winner == FoulPlayConfig.username:
             wins += 1
             logger.info("Won with team: {}".format(team_file_name))
+        elif winner is None:
+            logger.info("Tied with team: {}".format(team_file_name))
         else:
             losses += 1
             logger.info("Lost with team: {}".format(team_file_name))

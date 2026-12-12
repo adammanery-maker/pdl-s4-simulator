@@ -451,6 +451,10 @@ class MctsRootDiagnostic:
     p95_leaf_depth: float
     depth_histogram: List[int]
     deepest_meaningful_depth: int
+    max_turn_depth: int
+    mean_turn_depth: float
+    median_turn_depth: float
+    p90_turn_depth: float
 
 class MctsDiagnosticResult:
     result: MctsResult
@@ -526,6 +530,7 @@ class EvaluationBreakdown:
     boosts: float
     tera: float
     side_conditions: float
+    weather: float
     total: float
 
 def evaluate_state(state: State) -> float: ...
@@ -533,3 +538,5 @@ def evaluate_state_breakdown(state: State) -> EvaluationBreakdown: ...
 def evaluator_metadata() -> Tuple[str, str, str]: ...
 def evaluator_source() -> str: ...
 def engine_source_sha256() -> str: ...
+def set_weather_eval_enabled(enabled: bool) -> None: ...
+def get_weather_eval_enabled() -> bool: ...

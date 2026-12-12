@@ -1,7 +1,7 @@
-export const CANONICAL_RUNTIME_ID = 'pdl-s4-foul-play-showdown-local-v5';
-export const CANONICAL_EVALUATOR_SHA256 = '5c013486e9a07bb04f345518431e648a2884893e8a7acc69991c8a3f8bbde397';
-export const CANONICAL_ENGINE_SOURCE_SHA256 = 'c3662dc2f231fca047dc05141f0af8c395d50b43869492dbd56c386d4c2f5eda';
-export const CANONICAL_EVALUATOR_ID = 'genx-static-v0.0.48-boost-relevance-v1';
+export const CANONICAL_RUNTIME_ID = 'pdl-s4-foul-play-showdown-local-v6';
+export const CANONICAL_EVALUATOR_SHA256 = '5784f3fc7cb62b01606412e66f397732b5a65b32d18e01b232e7b6a0433d48a3';
+export const CANONICAL_ENGINE_SOURCE_SHA256 = 'b92b1c0b637364a865e577840046093c7ce339bc073957f22c9436c084b94ad7';
+export const CANONICAL_EVALUATOR_ID = 'genx-static-v0.0.48-weather-v1-mech-v1';
 
 /** Revision identity attached to mechanics artifacts, kept outside the bot runtime contract. */
 export const MECHANICS_CONFORMANCE_RUNTIME = Object.freeze({

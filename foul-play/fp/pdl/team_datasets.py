@@ -70,6 +70,35 @@ class PdlTeamDatasets(TeamDatasets):
         )
         self._add_to_pkmn_sets({species: weighted_sets})
 
+    def apply_posterior_candidates(self, species: str, candidates: tuple) -> None:
+        """Refresh sampling sets directly from active posterior (including spliced) candidates."""
+        species = normalize_name(species)
+        if species not in self.raw_pkmn_sets or not candidates:
+            return
+        weighted_sets = {
+            pc.candidate.encoded: pc.posterior_weight
+            for pc in candidates
+            if pc.posterior_weight > 0
+        }
+        if not weighted_sets:
+            return
+        legacy_remaining = {
+            self._encoded_predicted_set(candidate)
+            for candidate in self.pkmn_sets.get(species, [])
+        }
+        intersected = {k: v for k, v in weighted_sets.items() if k in legacy_remaining} if legacy_remaining else {}
+        if intersected:
+            weighted_sets = intersected
+        active = [pc for pc in candidates if pc.candidate.encoded in weighted_sets]
+        counts: dict[tuple[str, ...], float] = defaultdict(float)
+        for pc in active:
+            counts[pc.candidate.moves] += weighted_sets[pc.candidate.encoded]
+        self.raw_pkmn_sets[species] = weighted_sets
+        self.raw_pkmn_moves[species] = [
+            PokemonMoveset(moves=moves, count=count) for moves, count in counts.items()
+        ]
+        self._add_to_pkmn_sets({species: weighted_sets})
+
     @staticmethod
     def _encoded_predicted_set(candidate) -> str:
         tera_type = candidate.pkmn_set.tera_type
@@ -235,6 +264,28 @@ class PdlBeliefSmogonSets(PokemonSets):
             if candidate.encoded in weights
         ]
 
+    def apply_posterior_candidates(self, species: str, candidates: tuple) -> None:
+        """Refresh local fallback marginals directly from active posterior candidates."""
+        species = normalize_name(species)
+        if species not in self.pkmn_sets or not candidates:
+            return
+        active = [pc for pc in candidates if pc.posterior_weight > 0]
+        if not active:
+            return
+        self.raw_pkmn_sets[species] = tuple(pc.candidate for pc in active)
+        self._candidate_weights[species] = {pc.key: pc.posterior_weight for pc in active}
+        self.pkmn_sets[species] = [
+            PokemonSet(
+                ability=pc.candidate.ability,
+                item=pc.candidate.item,
+                nature=pc.candidate.nature,
+                evs=pc.candidate.evs,
+                count=pc.posterior_weight,
+                tera_type=pc.candidate.tera_type,
+            )
+            for pc in active
+        ]
+
     @staticmethod
     def _traits_from_candidate(candidate):
         return (
@@ -267,7 +318,7 @@ class PdlBeliefSmogonSets(PokemonSets):
 
     def move_usage_rates_by_name(self, species: str):
         weighted_moves: dict[str, float] = defaultdict(float)
-        candidates = self.belief.candidates_for(species)
+        candidates = self.raw_pkmn_sets.get(species) or self.belief.candidates_for(species)
         weights = self._candidate_weights.get(species, {})
         total_candidate_weight = sum(
             weights.get(candidate.encoded, 0.0) for candidate in candidates

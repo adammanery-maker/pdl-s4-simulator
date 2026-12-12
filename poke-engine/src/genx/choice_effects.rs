@@ -1674,73 +1674,98 @@ pub fn choice_special_effect(
                 .push(change_defender_item_instruction);
         }
         Choices::SUNNYDAY => {
+            let weather_turns = if attacking_side.get_active_immutable().item == Items::HEATROCK {
+                8
+            } else {
+                5
+            };
             if state.weather.weather_type != Weather::SUN {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::SUN,
-                        new_weather_turns_remaining: 5,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::SUN;
-                state.weather.turns_remaining = 5;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         Choices::RAINDANCE => {
+            let weather_turns = if attacking_side.get_active_immutable().item == Items::DAMPROCK {
+                8
+            } else {
+                5
+            };
             if state.weather.weather_type != Weather::RAIN {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::RAIN,
-                        new_weather_turns_remaining: 5,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::RAIN;
-                state.weather.turns_remaining = 5;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         Choices::SANDSTORM => {
+            let weather_turns = if attacking_side.get_active_immutable().item == Items::SMOOTHROCK {
+                8
+            } else {
+                5
+            };
             if state.weather.weather_type != Weather::SAND {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::SAND,
-                        new_weather_turns_remaining: 5,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::SAND;
-                state.weather.turns_remaining = 5;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         Choices::HAIL => {
+            let weather_turns = if attacking_side.get_active_immutable().item == Items::ICYROCK {
+                8
+            } else {
+                5
+            };
             if state.weather.weather_type != Weather::HAIL {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::HAIL,
-                        new_weather_turns_remaining: 5,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::HAIL;
-                state.weather.turns_remaining = 5;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         Choices::SNOWSCAPE | Choices::CHILLYRECEPTION => {
+            let weather_turns = if attacking_side.get_active_immutable().item == Items::ICYROCK {
+                8
+            } else {
+                5
+            };
             if state.weather.weather_type != Weather::SNOW {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::SNOW,
-                        new_weather_turns_remaining: 5,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::SNOW;
-                state.weather.turns_remaining = 5;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         _ => {}

@@ -20,8 +20,11 @@ def _loopback(host: str) -> bool:
         return False
 
 
-def enable_loopback_only_network(websocket_uri: str) -> None:
-    """Permit the configured Showdown websocket only; reject all other sockets."""
+def enable_loopback_only_network(
+    websocket_uri: str,
+    extra_loopback_uris: tuple[str, ...] = (),
+) -> None:
+    """Permit configured loopback endpoints only; reject all other sockets."""
     global _enabled
     if _enabled:
         return
@@ -33,6 +36,13 @@ def enable_loopback_only_network(websocket_uri: str) -> None:
     allowed = {(host, port)}
     if host == "localhost":
         allowed.update({("127.0.0.1", port), ("::1", port)})
+    for uri in extra_loopback_uris:
+        ep = urlparse(uri)
+        if ep.scheme not in {"http", "ws"} or not ep.hostname or ep.port is None or not _loopback(ep.hostname):
+            raise ValueError(f"Offline mode requires a loopback URI with explicit port, got {uri!r}")
+        allowed.add((ep.hostname, ep.port))
+        if ep.hostname == "localhost":
+            allowed.update({("127.0.0.1", ep.port), ("::1", ep.port)})
 
     def reject(hostname: str, target_port: int) -> None:
         if (hostname, target_port) in allowed:

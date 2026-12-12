@@ -51,6 +51,8 @@ impl Node {
                 move_choice: x.clone(),
                 total_score: 0.0,
                 visits: 0,
+                prior: 0.0,
+                value_bias: 0.0,
             })
             .collect();
         let s2_options_vec: Vec<MoveNode> = s2_options
@@ -59,6 +61,8 @@ impl Node {
                 move_choice: x.clone(),
                 total_score: 0.0,
                 visits: 0,
+                prior: 0.0,
+                value_bias: 0.0,
             })
             .collect();
 
@@ -222,7 +226,16 @@ impl Node {
 
         let parent_s1_movenode =
             &mut (*self.parent).s1_options.as_mut().unwrap()[self.s1_choice as usize];
-        parent_s1_movenode.total_score += score;
+        let s1_score = if (*self.parent).root
+            && score != 0.0
+            && score != 1.0
+            && parent_s1_movenode.value_bias != 0.0
+        {
+            (score + parent_s1_movenode.value_bias).clamp(0.0, 1.0)
+        } else {
+            score
+        };
+        parent_s1_movenode.total_score += s1_score;
         parent_s1_movenode.visits += 1;
 
         let parent_s2_movenode =
@@ -254,6 +267,8 @@ pub struct MoveNode {
     pub move_choice: MoveChoice,
     pub total_score: f32,
     pub visits: u32,
+    pub prior: f32,
+    pub value_bias: f32,
 }
 
 impl MoveNode {
@@ -261,9 +276,12 @@ impl MoveNode {
         if self.visits == 0 {
             return f32::INFINITY;
         }
-        let score = (self.total_score / self.visits as f32)
-            + (2.0 * (parent_visits as f32).ln() / self.visits as f32).sqrt();
-        score
+        let q = self.total_score / self.visits as f32;
+        if self.prior > 0.0 {
+            q + 1.5 * self.prior * (parent_visits as f32).sqrt() / (1.0 + self.visits as f32)
+        } else {
+            q + (2.0 * (parent_visits as f32).ln() / self.visits as f32).sqrt()
+        }
     }
     pub fn average_score(&self) -> f32 {
         let score = self.total_score / self.visits as f32;
@@ -307,6 +325,7 @@ pub struct RootActionTreeStats {
     pub terminal_leaves: u64,
     pub static_leaves: u64,
     pub leaf_depths: Vec<u16>,
+    pub leaf_turn_depths: Vec<u16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -383,6 +402,32 @@ fn run_mcts_loop(
     }
 }
 
+fn apply_priors(nodes: Option<&mut Vec<MoveNode>>, priors: Option<&[f32]>) {
+    let (Some(nodes), Some(priors)) = (nodes, priors) else {
+        return;
+    };
+    let total: f32 = nodes
+        .iter()
+        .zip(priors.iter())
+        .map(|(_, p)| p.max(0.0))
+        .sum();
+    if total <= 0.0 {
+        return;
+    }
+    for (node, p) in nodes.iter_mut().zip(priors.iter()) {
+        node.prior = p.max(0.0) / total;
+    }
+}
+
+fn apply_value_biases(nodes: Option<&mut Vec<MoveNode>>, biases: Option<&[f32]>) {
+    let (Some(nodes), Some(biases)) = (nodes, biases) else {
+        return;
+    };
+    for (node, b) in nodes.iter_mut().zip(biases.iter()) {
+        node.value_bias = *b;
+    }
+}
+
 fn perform_mcts_with_rng(
     state: &mut State,
     side_one_options: Vec<MoveChoice>,
@@ -390,9 +435,15 @@ fn perform_mcts_with_rng(
     max_time: Duration,
     max_iterations: u32,
     rng: &mut impl Rng,
+    s1_priors: Option<&[f32]>,
+    s2_priors: Option<&[f32]>,
+    s1_value_biases: Option<&[f32]>,
 ) -> MctsResult {
     let mut root_node = Node::new();
     unsafe { root_node.populate(side_one_options, side_two_options); }
+    apply_priors(root_node.s1_options.as_mut(), s1_priors);
+    apply_priors(root_node.s2_options.as_mut(), s2_priors);
+    apply_value_biases(root_node.s1_options.as_mut(), s1_value_biases);
     root_node.root = true;
     let mut children: HashMap<(usize, usize, usize), Box<[Node]>> = HashMap::new();
     let root_eval = evaluate(state);
@@ -412,8 +463,31 @@ pub fn perform_mcts(
     max_time: Duration,
     max_iterations: u32,
 ) -> MctsResult {
+    perform_mcts_with_priors(state, side_one_options, side_two_options, max_time, max_iterations, None, None, None)
+}
+
+pub fn perform_mcts_with_priors(
+    state: &mut State,
+    side_one_options: Vec<MoveChoice>,
+    side_two_options: Vec<MoveChoice>,
+    max_time: Duration,
+    max_iterations: u32,
+    s1_priors: Option<&[f32]>,
+    s2_priors: Option<&[f32]>,
+    s1_value_biases: Option<&[f32]>,
+) -> MctsResult {
     let mut random = rng();
-    perform_mcts_with_rng(state, side_one_options, side_two_options, max_time, max_iterations, &mut random)
+    perform_mcts_with_rng(
+        state,
+        side_one_options,
+        side_two_options,
+        max_time,
+        max_iterations,
+        &mut random,
+        s1_priors,
+        s2_priors,
+        s1_value_biases,
+    )
 }
 
 /// Production-equivalent single-threaded MCTS with an exact iteration budget
@@ -427,6 +501,19 @@ pub fn perform_mcts_seeded(
     iterations: u32,
     seed: u64,
 ) -> MctsResult {
+    perform_mcts_seeded_with_priors(state, side_one_options, side_two_options, iterations, seed, None, None, None)
+}
+
+pub fn perform_mcts_seeded_with_priors(
+    state: &mut State,
+    side_one_options: Vec<MoveChoice>,
+    side_two_options: Vec<MoveChoice>,
+    iterations: u32,
+    seed: u64,
+    s1_priors: Option<&[f32]>,
+    s2_priors: Option<&[f32]>,
+    s1_value_biases: Option<&[f32]>,
+) -> MctsResult {
     let mut random = StdRng::seed_from_u64(seed);
     perform_mcts_with_rng(
         state,
@@ -435,6 +522,9 @@ pub fn perform_mcts_seeded(
         Duration::ZERO,
         iterations,
         &mut random,
+        s1_priors,
+        s2_priors,
+        s1_value_biases,
     )
 }
 
@@ -466,17 +556,33 @@ fn result_from_root(root_node: &Node) -> MctsResult {
     }
 }
 
-unsafe fn root_action_and_depth(node: *mut Node, root_choice: usize) -> (usize, u16) {
+unsafe fn root_action_and_depth(node: *mut Node, root_choice: usize) -> (usize, u16, u16) {
     let mut current = node;
-    let mut depth = 0;
+    let mut depth: u16 = 0;
+    let mut turn_depth: u16 = 0;
     loop {
         if (*current).root {
-            return (root_choice, depth);
+            return (root_choice, depth, turn_depth);
         }
         depth += 1;
         let parent = (*current).parent;
+        let s1_opt = (*parent)
+            .s1_options
+            .as_ref()
+            .and_then(|opts| opts.get((*current).s1_choice as usize))
+            .map(|m| m.move_choice);
+        let s2_opt = (*parent)
+            .s2_options
+            .as_ref()
+            .and_then(|opts| opts.get((*current).s2_choice as usize))
+            .map(|m| m.move_choice);
+        if matches!(s1_opt, Some(m) if m != MoveChoice::None)
+            && matches!(s2_opt, Some(m) if m != MoveChoice::None)
+        {
+            turn_depth += 1;
+        }
         if (*parent).root {
-            return ((*current).s1_choice as usize, depth);
+            return ((*current).s1_choice as usize, depth, turn_depth);
         }
         current = parent;
     }
@@ -520,16 +626,18 @@ pub fn perform_mcts_with_diagnostics(
                 &mut side_one_path,
             )
         };
-        let (root_action, selected_depth) =
+        let (root_action, selected_depth, selected_turn_depth) =
             unsafe { root_action_and_depth(selected_node, s1_move) };
         let expansion_key = (selected_node as usize, s1_move, s2_move);
         let had_branch = children.contains_key(&expansion_key);
         let selected_is_root = unsafe { (*selected_node).root };
         let new_node =
             unsafe { (*selected_node).expand(state, s1_move, s2_move, &mut children, &mut rng) };
-        let (leaf_action, expanded_depth) = unsafe { root_action_and_depth(new_node, s1_move) };
+        let (leaf_action, expanded_depth, expanded_turn_depth) =
+            unsafe { root_action_and_depth(new_node, s1_move) };
         debug_assert_eq!(root_action, leaf_action);
         let leaf_depth = expanded_depth.max(selected_depth);
+        let leaf_turn_depth = expanded_turn_depth.max(selected_turn_depth);
         let terminal = state.battle_is_over() != 0.0;
         let stats = &mut diagnostics.roots[root_action];
         stats.evaluated_leaves += 1;
@@ -539,6 +647,7 @@ pub fn perform_mcts_with_diagnostics(
             stats.static_leaves += 1;
         }
         stats.leaf_depths.push(leaf_depth);
+        stats.leaf_turn_depths.push(leaf_turn_depth);
         if !had_branch && new_node != selected_node {
             let branch_len = children
                 .get(&expansion_key)
@@ -639,5 +748,81 @@ mod diagnostic_tests {
             assert_eq!(left.total_score, right.total_score);
         }
         assert_eq!(first_result.s1.iter().map(|entry| entry.visits).sum::<u32>(), 137);
+    }
+
+    #[test]
+    fn root_priors_none_matches_baseline_and_biases_visits_when_set() {
+        use super::perform_mcts_seeded_with_priors;
+
+        let mut base_s = State::default();
+        let (s1, s2) = base_s.root_get_all_options();
+        let base_res = perform_mcts_seeded(&mut base_s, s1.clone(), s2.clone(), 200, 99);
+
+        let mut none_s = State::default();
+        let none_res = perform_mcts_seeded_with_priors(&mut none_s, s1.clone(), s2.clone(), 200, 99, None, None, None);
+        for (a, b) in base_res.s1.iter().zip(none_res.s1.iter()) {
+            assert_eq!(a.visits, b.visits);
+            assert_eq!(a.total_score, b.total_score);
+        }
+
+        if s1.len() > 1 {
+            let mut biased = vec![0.01_f32; s1.len()];
+            biased[s1.len() - 1] = 0.99;
+            let mut prior_s = State::default();
+            let prior_res = perform_mcts_seeded_with_priors(
+                &mut prior_s,
+                s1,
+                s2,
+                200,
+                99,
+                Some(&biased),
+                None,
+                None,
+            );
+            assert!(prior_res.s1.last().unwrap().visits > 0);
+        }
+    }
+
+    #[test]
+    fn root_value_bias_none_matches_baseline_and_biases_visits_when_set() {
+        use super::perform_mcts_seeded_with_priors;
+
+        let mut base_s = State::default();
+        let (s1, s2) = base_s.root_get_all_options();
+        let base_res = perform_mcts_seeded(&mut base_s, s1.clone(), s2.clone(), 200, 77);
+
+        let zero_biases = vec![0.0_f32; s1.len()];
+        let mut zero_s = State::default();
+        let zero_res = perform_mcts_seeded_with_priors(
+            &mut zero_s,
+            s1.clone(),
+            s2.clone(),
+            200,
+            77,
+            None,
+            None,
+            Some(&zero_biases),
+        );
+        for (a, b) in base_res.s1.iter().zip(zero_res.s1.iter()) {
+            assert_eq!(a.visits, b.visits);
+            assert_eq!(a.total_score, b.total_score);
+        }
+
+        if s1.len() > 1 {
+            let mut biases = vec![-0.25_f32; s1.len()];
+            biases[s1.len() - 1] = 0.25;
+            let mut bias_s = State::default();
+            let bias_res = perform_mcts_seeded_with_priors(
+                &mut bias_s,
+                s1,
+                s2,
+                200,
+                77,
+                None,
+                None,
+                Some(&biases),
+            );
+            assert!(bias_res.s1.last().unwrap().visits > base_res.s1.last().unwrap().visits);
+        }
     }
 }

@@ -80,8 +80,17 @@ class _FoulPlayConfig:
     pdl_team_id: str | None = None
     pdl_candidate_id: str | None = None
     pdl_sun_policy: str = "none"
+    pdl_weather_eval: str = "off"
+    pdl_conditional_compute: str = "off"
+    pdl_trick_room_eval: str = "off"
+    pdl_info_aware_opp: str = "off"
+    pdl_adaptive_world_doubling: bool = True
+    pdl_total_iteration_budget: int | None = None
     pdl_belief = None
-    pdl_belief_engine: str = "legacy"
+    pdl_belief_engine: str = "posterior"
+    pdl_posterior_splice: str = "off"
+    pdl_prior_server: str | None = None
+    pdl_critic_weight: float = 0.0
     protocol_log_path: str | None = None
     pdl_decision_bundle_path: str | None = None
     local_no_security: bool = False
@@ -101,6 +110,8 @@ class _FoulPlayConfig:
     run_count: int
     team_name: str
     team_list: str = None
+    forced_lead: str | None = None
+    near_best_sample_ratio: float | None = None
     user_to_challenge: str
     save_replay: SaveReplay
     room_name: str
@@ -153,8 +164,44 @@ class _FoulPlayConfig:
         parser.add_argument(
             "--pdl-sun-policy",
             default="none",
-            choices=["none", "sun-lead-only-v1", "sun-sequence-v1"],
-            help="Opt-in Adam 03 Sun action constraint experiment.",
+            choices=["none", "sun-lead-only-v1", "sun-sequence-v1", "sun-sequence-v2"],
+            help="Opt-in PDL Sun strategy constraints and safe-arrival policy.",
+        )
+        parser.add_argument(
+            "--pdl-weather-eval",
+            default="off",
+            choices=["on", "off"],
+            help="Toggle native static weather evaluation independently of weather mechanics.",
+        )
+        parser.add_argument(
+            "--pdl-conditional-compute",
+            default="off",
+            choices=["auto", "on", "off", "entropy"],
+            help="Toggle conditional compute (Sun heuristic or 'entropy' margin extension).",
+        )
+        parser.add_argument(
+            "--pdl-trick-room-eval",
+            default="off",
+            choices=["on", "off"],
+            help="Toggle native static Trick Room evaluation.",
+        )
+        parser.add_argument(
+            "--pdl-info-aware-opp",
+            default="off",
+            choices=["on", "off"],
+            help="Estimate opponent root prior on public-only user state before main search.",
+        )
+        parser.add_argument(
+            "--pdl-adaptive-world-doubling",
+            default="on",
+            choices=["on", "off"],
+            help="Toggle adaptive world-count doubling on team preview or <3 opponent active moves.",
+        )
+        parser.add_argument(
+            "--pdl-total-iteration-budget",
+            type=int,
+            default=None,
+            help="Divide a fixed total MCTS iteration budget across all sampled belief worlds.",
         )
         parser.add_argument(
             "--belief-zero-policy",
@@ -164,9 +211,26 @@ class _FoulPlayConfig:
         )
         parser.add_argument(
             "--belief-engine",
-            default="legacy",
+            default="posterior",
             choices=["legacy", "posterior-shadow", "posterior"],
             help="Use legacy beliefs, trace a posterior without affecting play, or feed posterior weights into existing PDL set sampling.",
+        )
+        parser.add_argument(
+            "--pdl-posterior-splice",
+            default="off",
+            choices=["on", "off"],
+            help="Synthesize revealed moves/items/abilities/tera onto top-scoring posterior templates on zero-weight contradiction.",
+        )
+        parser.add_argument(
+            "--pdl-prior-server",
+            default=None,
+            help="Optional loopback HTTP URL (e.g. http://127.0.0.1:8765) for root MCTS s1_priors.",
+        )
+        parser.add_argument(
+            "--pdl-critic-weight",
+            type=float,
+            default=0.0,
+            help="Blend weight for centered Metamon critic Q-value biases on non-terminal root rollouts.",
         )
         parser.add_argument(
             "--tera-gate-minimum-support-margin",
@@ -203,7 +267,7 @@ class _FoulPlayConfig:
         parser.add_argument(
             "--search-time-ms",
             type=int,
-            default=100,
+            default=200,
             help="Time to search per state in milliseconds",
         )
         parser.add_argument(
@@ -211,6 +275,17 @@ class _FoulPlayConfig:
             default="argmax",
             choices=["argmax", "stochastic"],
             help="Select the aggregate MCTS argmax, or explicitly enable stochastic near-best sampling.",
+        )
+        parser.add_argument(
+            "--forced-lead",
+            default=None,
+            help="Force a specific Team Preview lead by 1-based slot (1-6) or species name.",
+        )
+        parser.add_argument(
+            "--near-best-sample-ratio",
+            type=float,
+            default=None,
+            help="When in (0, 1], sample moves proportionally among choices with support >= ratio * top_support.",
         )
         parser.add_argument("--evaluation-fixed-iterations", type=int, default=None, help="Opt-in exact local MCTS iterations for deterministic evaluation.")
         parser.add_argument("--evaluation-mcts-seed", default=None, help="Top-level SHA-256 seed for deterministic evaluation MCTS.")
@@ -220,7 +295,7 @@ class _FoulPlayConfig:
         parser.add_argument(
             "--search-parallelism",
             type=int,
-            default=1,
+            default=4,
             help="Number of states to search in parallel",
         )
         parser.add_argument(
@@ -288,16 +363,27 @@ class _FoulPlayConfig:
         self.pdl_belief_data = args.pdl_belief_data
         self.belief_zero_policy = args.belief_zero_policy
         self.pdl_belief_engine = args.belief_engine
+        self.pdl_posterior_splice = args.pdl_posterior_splice
+        self.pdl_prior_server = args.pdl_prior_server
+        self.pdl_critic_weight = args.pdl_critic_weight
         self.tera_gate_minimum_support_margin = args.tera_gate_minimum_support_margin
         self.pdl_team_id = args.pdl_team_id
         self.pdl_candidate_id = args.pdl_candidate_id
         self.pdl_sun_policy = args.pdl_sun_policy
+        self.pdl_weather_eval = args.pdl_weather_eval
+        self.pdl_conditional_compute = args.pdl_conditional_compute
+        self.pdl_trick_room_eval = args.pdl_trick_room_eval
+        self.pdl_info_aware_opp = args.pdl_info_aware_opp
+        self.pdl_adaptive_world_doubling = args.pdl_adaptive_world_doubling == "on"
+        self.pdl_total_iteration_budget = args.pdl_total_iteration_budget
         self.protocol_log_path = args.protocol_log_path
         self.pdl_decision_bundle_path = args.pdl_decision_bundle_path
         self.local_no_security = args.local_no_security
         self.offline_runtime = args.offline_runtime
         self.search_engine = args.search_engine
         self.action_policy = args.action_policy
+        self.forced_lead = args.forced_lead
+        self.near_best_sample_ratio = args.near_best_sample_ratio
         self.search_time_ms = args.search_time_ms
         self.evaluation_fixed_iterations = args.evaluation_fixed_iterations
         self.evaluation_mcts_seed = args.evaluation_mcts_seed
@@ -321,14 +407,45 @@ class _FoulPlayConfig:
         self.log_level = args.log_level
         self.log_to_file = args.log_to_file
 
+        try:
+            from poke_engine import set_trick_room_eval_enabled, set_weather_eval_enabled
+
+            set_weather_eval_enabled(self.pdl_weather_eval == "on")
+            set_trick_room_eval_enabled(self.pdl_trick_room_eval == "on")
+        except ImportError:
+            pass
+
         self.validate_config()
-        evaluation_values = (self.evaluation_fixed_iterations, self.evaluation_mcts_seed, self.evaluation_belief_seed, self.evaluation_world_seed, self.evaluation_world_workers)
+        evaluation_values = (
+            self.evaluation_fixed_iterations,
+            self.pdl_total_iteration_budget,
+            self.evaluation_mcts_seed,
+            self.evaluation_belief_seed,
+            self.evaluation_world_seed,
+            self.evaluation_world_workers,
+        )
         if any(value is not None for value in evaluation_values):
-            if (self.evaluation_fixed_iterations is None or self.evaluation_fixed_iterations <= 0
-                    or not self.evaluation_mcts_seed or not self.evaluation_belief_seed or not self.evaluation_world_seed):
-                raise ValueError("deterministic evaluation requires positive --evaluation-fixed-iterations and all three evaluation seeds")
-            if self.evaluation_world_workers != 1 or self.parallelism != 1 or self.search_threads != 1:
-                raise ValueError("deterministic evaluation requires one world worker, search parallelism, and search thread")
+            has_positive_budget = (
+                (self.evaluation_fixed_iterations is not None and self.evaluation_fixed_iterations > 0)
+                or (self.pdl_total_iteration_budget is not None and self.pdl_total_iteration_budget > 0)
+            )
+            if (
+                not has_positive_budget
+                or not self.evaluation_mcts_seed
+                or not self.evaluation_belief_seed
+                or not self.evaluation_world_seed
+            ):
+                raise ValueError(
+                    "deterministic evaluation requires positive --evaluation-fixed-iterations or --pdl-total-iteration-budget and all three evaluation seeds"
+                )
+            if self.evaluation_world_workers != 1 or self.search_threads != 1:
+                raise ValueError(
+                    "deterministic evaluation requires one world worker and one search thread"
+                )
+            if self.evaluation_fixed_iterations is not None and self.pdl_total_iteration_budget is None and self.parallelism != 1:
+                raise ValueError(
+                    "deterministic evaluation with --evaluation-fixed-iterations requires search parallelism 1 (or use --pdl-total-iteration-budget)"
+                )
             if not self.offline_runtime or self.search_engine != "mcts" or self.action_policy != "argmax":
                 raise ValueError("deterministic evaluation requires offline MCTS argmax")
         if self.format_spec.pdl_s4:
@@ -343,7 +460,10 @@ class _FoulPlayConfig:
         return FormatSpec.from_format_string(self.pokemon_format)
 
     def validate_config(self):
-        if self.pdl_sun_policy != "none":
+        if self.pdl_sun_policy == "sun-sequence-v2":
+            if not self.format_spec.pdl_s4:
+                raise ValueError("PDL Sun policy v2 requires gen9pdls4")
+        elif self.pdl_sun_policy != "none":
             if (
                 not self.format_spec.pdl_s4
                 or self.pdl_team_id != "adam"
@@ -355,12 +475,18 @@ class _FoulPlayConfig:
                 )
         elif self.pdl_candidate_id is not None:
             raise ValueError("--pdl-candidate-id requires an enabled --pdl-sun-policy")
+        if self.near_best_sample_ratio is not None and not (0.0 < self.near_best_sample_ratio <= 1.0):
+            raise ValueError("--near-best-sample-ratio must be in (0, 1]")
         if self.offline_runtime:
             from urllib.parse import urlparse
 
             host = urlparse(self.websocket_uri).hostname
             if host not in {"localhost", "127.0.0.1", "::1"}:
                 raise ValueError("--offline-runtime requires a loopback websocket URI")
+            if self.pdl_prior_server:
+                prior_host = urlparse(self.pdl_prior_server).hostname
+                if prior_host not in {"localhost", "127.0.0.1", "::1"}:
+                    raise ValueError("--offline-runtime requires a loopback --pdl-prior-server URI")
             if not self.local_no_security:
                 raise ValueError("--offline-runtime requires --local-no-security")
         if self.format_spec.pdl_s4:

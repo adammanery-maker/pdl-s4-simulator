@@ -26,7 +26,9 @@ function parseArgs(argv: readonly string[]) {
 	const rounds = Number(map.get('rounds') || 5);
 	const gamesPerRound = Number(map.get('games-per-round') || 20);
 	const concurrency = Number(map.get('concurrency') || 4);
-	const fixedIterations = Number(map.get('iterations') || 120_000);
+	const fixedIterations = Number(map.get('iterations') || 640_000);
+	const worlds = Number(map.get('worlds') || 8);
+	const nearBestRatio = Number(map.get('near-best') || 0.7);
 	const searchTimeMs = Number(map.get('search-ms') || 1_000);
 	const timeoutMs = Number(map.get('timeout-ms') || 600_000);
 
@@ -47,11 +49,14 @@ function parseArgs(argv: readonly string[]) {
 		beliefPath,
 		catalogPath: resolve(simulatorRoot, 'pdl', 'samples', 'pdl-all-coaches-10teams.json'),
 		usagePath: resolve(simulatorRoot, 'pdl', 'team-search', 'data', 'public-usage-v1.json'),
+		replaysPath: resolve(map.get('replays') || join(simulatorRoot, 'pdl', 'data', 's4-replays.json')),
 		outputDirectory,
 		rounds,
 		gamesPerRound,
 		concurrency,
 		fixedIterations,
+		worlds,
+		nearBestRatio,
 		searchTimeMs,
 		timeoutMs,
 		resume: flags.has('resume'),

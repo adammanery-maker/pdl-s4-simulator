@@ -23,6 +23,7 @@ interface FoulPlayArgumentsInput {
 	readonly challengeUser?: string;
 	readonly teamId: string;
 	readonly sunPolicy?: PdlSunPolicy;
+	readonly forcedLead?: string;
 	readonly candidateId?: string;
 	readonly teamPath: string;
 	readonly beliefPath: string;
@@ -31,7 +32,7 @@ interface FoulPlayArgumentsInput {
 	readonly searchTimeMs: number;
 	readonly beliefSamples: number;
 	readonly beliefEngine?: 'legacy' | 'posterior-shadow' | 'posterior';
-	readonly evaluation?: { readonly fixedIterations: number; readonly mctsSeed: string; readonly beliefSeed: string; readonly worldSeed: string; readonly worldWorkers: number };
+	readonly evaluation?: { readonly fixedIterations: number; readonly mctsSeed: string; readonly beliefSeed: string; readonly worldSeed: string; readonly worldWorkers: number; readonly worlds?: number; readonly nearBestRatio?: number };
 }
 
 interface BotIdentity {
@@ -77,7 +78,7 @@ export function assertCanonicalFoulPlayRuntime(value: unknown, evaluation = fals
 		resolvedConfiguration?: { offlineRuntime?: unknown; searchEngine?: unknown; actionPolicy?: unknown; fixedIterations?: unknown; searchThreads?: unknown; seedScheme?: unknown };
 		evaluator?: { engine?: unknown; version?: unknown; id?: unknown; sourceSha256?: unknown; engineSourceSha256?: unknown; feature?: unknown };
 	};
-	if ((evaluation && (runtime.resolvedConfiguration?.fixedIterations !== 120000 || runtime.resolvedConfiguration?.searchThreads !== 1 || runtime.resolvedConfiguration?.seedScheme !== 'sha256-v1'))
+	if ((evaluation && (!(Number(runtime.resolvedConfiguration?.fixedIterations) > 0) || runtime.resolvedConfiguration?.searchThreads !== 1 || runtime.resolvedConfiguration?.seedScheme !== 'sha256-v1'))
 		|| runtime.id !== (evaluation ? EVALUATION_RUNTIME_ID : CANONICAL_RUNTIME_ID) || runtime.agent !== 'foul-play'
 		|| runtime.authoritativeEngine !== 'pokemon-showdown-local' || runtime.searchEngine !== 'poke-engine-mcts'
 		|| runtime.actionPolicy !== 'argmax' || runtime.informationBoundary !== 'pdl.observed-battle.v1'
@@ -110,7 +111,8 @@ export function parseRuntimeContractFromLog(log: string, evaluation = false): un
 export function assertSunPolicyRuntime(contract: unknown, expected?: PdlSunPolicy): void {
 	const configuration = (contract as { resolvedConfiguration?: { sunPolicy?: unknown, candidateId?: unknown } }).resolvedConfiguration;
 	if (expected) {
-		if (configuration?.sunPolicy !== expected || configuration.candidateId !== 'adam-03-sun-drednaw') {
+		const needsLegacyCandidate = expected !== 'sun-sequence-v2';
+		if (configuration?.sunPolicy !== expected || (needsLegacyCandidate && configuration.candidateId !== 'adam-03-sun-drednaw')) {
 			throw new Error('Foul Play did not attest the requested Sun policy and candidate.');
 		}
 	} else if (configuration?.sunPolicy && configuration.sunPolicy !== 'none') {
@@ -176,10 +178,11 @@ export interface RunFoulPlayTrialInput {
 	readonly foulPlayRoot: string;
 	readonly artifact: TrialArtifact;
 	readonly sunPolicies?: Readonly<Partial<Record<'p1' | 'p2', PdlSunPolicy>>>;
+	readonly forcedLeads?: Readonly<Partial<Record<'p1' | 'p2', string>>>;
 	readonly searchTimeMs: number;
 	readonly beliefSamples: number;
 	readonly beliefEngine?: 'legacy' | 'posterior-shadow' | 'posterior';
-	readonly evaluation?: { readonly fixedIterations: number; readonly mctsSeed: string; readonly beliefSeed: string; readonly worldSeed: string; readonly worldWorkers: number };
+	readonly evaluation?: { readonly fixedIterations: number; readonly mctsSeed: string; readonly beliefSeed: string; readonly worldSeed: string; readonly worldWorkers: number; readonly worlds?: number; readonly nearBestRatio?: number };
 	readonly timeoutMs: number;
 	/** Offline diagnostic only. Omission preserves Showdown's normal RNG seed. */
 	readonly battleSeed?: PRNGSeed;
@@ -205,17 +208,25 @@ export function foulPlayArguments(input: FoulPlayArgumentsInput): string[] {
 		'--pdl-decision-bundle-path', input.decisionBundlePath,
 		'--offline-runtime', '--search-engine', 'mcts', '--action-policy', 'argmax',
 		'--belief-engine', input.beliefEngine || 'legacy',
-		'--search-time-ms', String(input.searchTimeMs), '--search-parallelism', String(input.evaluation ? 1 : input.beliefSamples),
+		'--pdl-weather-eval', 'on',
+		'--search-time-ms', String(input.searchTimeMs), '--search-parallelism', String(input.evaluation ? (input.evaluation.worlds ?? 1) : input.beliefSamples),
 		'--search-threads', String(input.evaluation ? 1 : 1),
 		'--run-count', '1', '--log-level', 'INFO',
 	];
 	if (input.sunPolicy) {
-		if (input.teamId !== 'adam' || input.candidateId !== 'adam-03-sun-drednaw') {
-			throw new Error('Sun policy is restricted to Adam candidate adam-03-sun-drednaw.');
+		if (input.sunPolicy === 'sun-sequence-v2') {
+			args.push('--pdl-sun-policy', input.sunPolicy);
+			if (input.candidateId) args.push('--pdl-candidate-id', input.candidateId);
+		} else {
+			if (input.teamId !== 'adam' || input.candidateId !== 'adam-03-sun-drednaw') {
+				throw new Error('Sun policy is restricted to Adam candidate adam-03-sun-drednaw.');
+			}
+			args.push('--pdl-sun-policy', input.sunPolicy, '--pdl-candidate-id', input.candidateId);
 		}
-		args.push('--pdl-sun-policy', input.sunPolicy, '--pdl-candidate-id', input.candidateId);
 	}
-	if (input.evaluation) args.push('--evaluation-fixed-iterations', String(input.evaluation.fixedIterations), '--evaluation-mcts-seed', input.evaluation.mctsSeed, '--evaluation-belief-seed', input.evaluation.beliefSeed, '--evaluation-world-seed', input.evaluation.worldSeed, '--evaluation-world-workers', String(input.evaluation.worldWorkers));
+	if (input.forcedLead) args.push('--forced-lead', input.forcedLead);
+	if (input.evaluation?.nearBestRatio) args.push('--near-best-sample-ratio', String(input.evaluation.nearBestRatio));
+	if (input.evaluation) args.push('--pdl-adaptive-world-doubling', 'off', '--pdl-total-iteration-budget', String(input.evaluation.fixedIterations), '--evaluation-mcts-seed', input.evaluation.mctsSeed, '--evaluation-belief-seed', input.evaluation.beliefSeed, '--evaluation-world-seed', input.evaluation.worldSeed, '--evaluation-world-workers', String(input.evaluation.worldWorkers));
 	if (input.challengeUser) args.push('--user-to-challenge', input.challengeUser);
 	return args;
 }
@@ -463,7 +474,7 @@ export async function runFoulPlayTrial(input: RunFoulPlayTrialInput): Promise<Tr
 			teamId: input.artifact.manifest.p2.teamId, teamPath: input.artifact.p2TeamPath,
 			beliefPath: input.artifact.p2BeliefPath, protocolPath: input.artifact.p2ProtocolPath,
 			decisionBundlePath: input.artifact.p2DecisionBundlePath,
-			sunPolicy: input.sunPolicies?.p2, candidateId: input.artifact.manifest.metadata?.adamCandidateId as string | undefined,
+			sunPolicy: input.sunPolicies?.p2, forcedLead: input.forcedLeads?.p2, candidateId: input.artifact.manifest.metadata?.adamCandidateId as string | undefined,
 			searchTimeMs: input.searchTimeMs, beliefSamples: input.beliefSamples, beliefEngine: input.beliefEngine, evaluation: input.evaluation,
 		}));
 		p2 = spawnCollectedWithCompleteLog(p2Invocation.command, p2Invocation.args, input.foulPlayRoot, input.artifact.p2LogPath, {
@@ -476,7 +487,7 @@ export async function runFoulPlayTrial(input: RunFoulPlayTrialInput): Promise<Tr
 			teamId: input.artifact.manifest.p1.teamId, teamPath: input.artifact.p1TeamPath,
 			beliefPath: input.artifact.p1BeliefPath, protocolPath: input.artifact.p1ProtocolPath,
 			decisionBundlePath: input.artifact.p1DecisionBundlePath,
-			sunPolicy: input.sunPolicies?.p1, candidateId: input.artifact.manifest.metadata?.adamCandidateId as string | undefined,
+			sunPolicy: input.sunPolicies?.p1, forcedLead: input.forcedLeads?.p1, candidateId: input.artifact.manifest.metadata?.adamCandidateId as string | undefined,
 			searchTimeMs: input.searchTimeMs, beliefSamples: input.beliefSamples, beliefEngine: input.beliefEngine, evaluation: input.evaluation,
 		}));
 		p1 = spawnCollectedWithCompleteLog(p1Invocation.command, p1Invocation.args, input.foulPlayRoot, input.artifact.p1LogPath, {

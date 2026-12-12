@@ -1466,12 +1466,26 @@ fn generate_instructions_from_damage(
             let mut knocked_out = false;
             damage_dealt = cmp::min(calculated_damage, defending_pokemon.hp);
             if damage_dealt != 0 {
-                if has_endure
-                    || ((defending_pokemon.ability == Abilities::STURDY
-                        || defending_pokemon.item == Items::FOCUSSASH)
-                        && defending_pokemon.maxhp == defending_pokemon.hp)
-                {
-                    damage_dealt -= 1;
+                let is_lethal = damage_dealt >= defending_pokemon.hp;
+                if is_lethal {
+                    if has_endure
+                        || (defending_pokemon.ability == Abilities::STURDY
+                            && defending_pokemon.maxhp == defending_pokemon.hp)
+                    {
+                        damage_dealt -= 1;
+                    } else if defending_pokemon.item == Items::FOCUSSASH
+                        && defending_pokemon.maxhp == defending_pokemon.hp
+                    {
+                        damage_dealt -= 1;
+                        defending_pokemon.item = Items::NONE;
+                        incoming_instructions.instruction_list.push(
+                            Instruction::ChangeItem(ChangeItemInstruction {
+                                side_ref: attacking_side_ref.get_other_side(),
+                                new_item: Items::NONE,
+                                current_item: Items::FOCUSSASH,
+                            }),
+                        );
+                    }
                 }
 
                 if damage_dealt >= defending_pokemon.hp {
@@ -2505,7 +2519,9 @@ fn get_effective_speed(state: &State, side_reference: &SideReference) -> i16 {
             boosted_speed *= 2.0
         }
         Weather::SAND if active_pkmn.ability == Abilities::SANDRUSH => boosted_speed *= 2.0,
-        Weather::HAIL if active_pkmn.ability == Abilities::SLUSHRUSH => boosted_speed *= 2.0,
+        Weather::HAIL | Weather::SNOW if active_pkmn.ability == Abilities::SLUSHRUSH => {
+            boosted_speed *= 2.0
+        }
         _ => {}
     }
 
@@ -2615,9 +2631,29 @@ fn moves_first(
     let side_one_active = state.side_one.get_active_immutable();
     let side_two_active = state.side_two.get_active_immutable();
     if side_one_choice.priority == side_two_choice.priority {
-        if side_one_active.item == Items::CUSTAPBERRY
-            && side_one_active.hp < side_one_active.maxhp / 4
-        {
+        let custap_triggers = |pkmn: &crate::state::Pokemon| -> bool {
+            pkmn.item == Items::CUSTAPBERRY
+                && (pkmn.hp <= pkmn.maxhp / 4
+                    || (pkmn.ability == Abilities::GLUTTONY && pkmn.hp <= pkmn.maxhp / 2))
+        };
+        let s1_custap = custap_triggers(side_one_active);
+        let s2_custap = custap_triggers(side_two_active);
+        if s1_custap && s2_custap {
+            incoming_instructions
+                .instruction_list
+                .push(Instruction::ChangeItem(ChangeItemInstruction {
+                    side_ref: SideReference::SideOne,
+                    new_item: Items::NONE,
+                    current_item: Items::CUSTAPBERRY,
+                }));
+            incoming_instructions
+                .instruction_list
+                .push(Instruction::ChangeItem(ChangeItemInstruction {
+                    side_ref: SideReference::SideTwo,
+                    new_item: Items::NONE,
+                    current_item: Items::CUSTAPBERRY,
+                }));
+        } else if s1_custap {
             incoming_instructions
                 .instruction_list
                 .push(Instruction::ChangeItem(ChangeItemInstruction {
@@ -2626,9 +2662,7 @@ fn moves_first(
                     current_item: Items::CUSTAPBERRY,
                 }));
             return SideMovesFirst::SideOne;
-        } else if side_two_active.item == Items::CUSTAPBERRY
-            && side_two_active.hp < side_two_active.maxhp / 4
-        {
+        } else if s2_custap {
             incoming_instructions
                 .instruction_list
                 .push(Instruction::ChangeItem(ChangeItemInstruction {
@@ -3690,7 +3724,7 @@ fn run_move(
                                 },
                             ),
                         );
-                        state.side_two.switch_out_move_second_saved_move = defender_choice.move_id;
+                        state.side_two.switch_out_move_second_saved_move = Choices::NONE;
                     }
                 }
             }
@@ -3743,7 +3777,7 @@ fn run_move(
                                 },
                             ),
                         );
-                        state.side_one.switch_out_move_second_saved_move = defender_choice.move_id;
+                        state.side_one.switch_out_move_second_saved_move = Choices::NONE;
                     }
                 }
             }
@@ -6928,10 +6962,17 @@ mod tests {
 
         let expected_instructions: StateInstructions = StateInstructions {
             percentage: 100.0,
-            instruction_list: vec![Instruction::Damage(DamageInstruction {
-                side_ref: SideReference::SideTwo,
-                damage_amount: 49,
-            })],
+            instruction_list: vec![
+                Instruction::ChangeItem(ChangeItemInstruction {
+                    side_ref: SideReference::SideTwo,
+                    new_item: Items::NONE,
+                    current_item: Items::FOCUSSASH,
+                }),
+                Instruction::Damage(DamageInstruction {
+                    side_ref: SideReference::SideTwo,
+                    damage_amount: 49,
+                }),
+            ],
         };
 
         assert_eq!(instructions, vec![expected_instructions])
@@ -10678,5 +10719,193 @@ mod tests {
     #[cfg(any(feature = "gen4"))]
     fn test_gen4_100_percent_to_wake_after_4_sleep_turn() {
         assert_eq!(1.0, chance_to_wake_up(4));
+    }
+
+    #[test]
+    fn test_phase0_focus_sash_consumed_and_reversible() {
+        let mut state = State::default();
+        state.side_two.get_active().item = Items::FOCUSSASH;
+        state.side_two.get_active().hp = 50;
+        state.side_two.get_active().maxhp = 50;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].id = Choices::EARTHQUAKE;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].choice = MOVES.get(&Choices::EARTHQUAKE).unwrap().to_owned();
+        state.side_two.get_active().moves[&PokemonMoveIndex::M0].id = Choices::SPLASH;
+        state.side_two.get_active().moves[&PokemonMoveIndex::M0].choice = MOVES.get(&Choices::SPLASH).unwrap().to_owned();
+        let snapshot = state.serialize();
+        let res = generate_instructions_from_move_pair(
+            &mut state,
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            false,
+        );
+        assert_eq!(state.serialize(), snapshot);
+        assert_eq!(res.len(), 1);
+        state.apply_instructions(&res[0].instruction_list);
+        assert_eq!(state.side_two.get_active().hp, 1);
+        assert_eq!(state.side_two.get_active().item, Items::NONE);
+        state.reverse_instructions(&res[0].instruction_list);
+        assert_eq!(state.serialize(), snapshot);
+    }
+
+    #[test]
+    fn test_phase0_custap_berry_threshold_gluttony_and_simultaneous() {
+        let mut state = State::default();
+        state.side_one.get_active().item = Items::CUSTAPBERRY;
+        state.side_one.get_active().hp = 25;
+        state.side_one.get_active().maxhp = 100;
+        state.side_one.get_active().speed = 50;
+        state.side_two.get_active().speed = 150;
+        let c1 = MOVES.get(&Choices::TACKLE).unwrap().to_owned();
+        let c2 = MOVES.get(&Choices::TACKLE).unwrap().to_owned();
+        let mut ins = StateInstructions::default();
+        assert_eq!(SideMovesFirst::SideOne, moves_first(&state, &c1, &c2, &mut ins));
+        assert_eq!(ins.instruction_list.len(), 1);
+
+        // Gluttony at 50/100
+        let mut state_glut = State::default();
+        state_glut.side_one.get_active().item = Items::CUSTAPBERRY;
+        state_glut.side_one.get_active().ability = Abilities::GLUTTONY;
+        state_glut.side_one.get_active().hp = 50;
+        state_glut.side_one.get_active().maxhp = 100;
+        state_glut.side_one.get_active().speed = 50;
+        state_glut.side_two.get_active().speed = 150;
+        let mut ins_glut = StateInstructions::default();
+        assert_eq!(SideMovesFirst::SideOne, moves_first(&state_glut, &c1, &c2, &mut ins_glut));
+
+        // Simultaneous Custap resolves by speed (SideTwo faster -> SideTwo moves first)
+        let mut state_both = State::default();
+        state_both.side_one.get_active().item = Items::CUSTAPBERRY;
+        state_both.side_one.get_active().hp = 20;
+        state_both.side_one.get_active().maxhp = 100;
+        state_both.side_one.get_active().speed = 50;
+        state_both.side_two.get_active().item = Items::CUSTAPBERRY;
+        state_both.side_two.get_active().hp = 20;
+        state_both.side_two.get_active().maxhp = 100;
+        state_both.side_two.get_active().speed = 150;
+        let mut ins_both = StateInstructions::default();
+        assert_eq!(SideMovesFirst::SideTwo, moves_first(&state_both, &c1, &c2, &mut ins_both));
+        assert_eq!(ins_both.instruction_list.len(), 2);
+    }
+
+    #[test]
+    fn test_phase0_solar_power_special_only_and_eot_full_hp() {
+        let mut state = State::default();
+        state.weather.weather_type = Weather::SUN;
+        state.weather.turns_remaining = 5;
+        state.side_one.get_active().ability = Abilities::SOLARPOWER;
+        state.side_one.get_active().attack = 100;
+        state.side_one.get_active().special_attack = 100;
+        state.side_one.get_active().hp = 160;
+        state.side_one.get_active().maxhp = 160;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].id = Choices::SPLASH;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].choice = MOVES.get(&Choices::SPLASH).unwrap().to_owned();
+        state.side_two.get_active().moves[&PokemonMoveIndex::M0].id = Choices::SPLASH;
+        state.side_two.get_active().moves[&PokemonMoveIndex::M0].choice = MOVES.get(&Choices::SPLASH).unwrap().to_owned();
+
+        let phys = MOVES.get(&Choices::SCRATCH).unwrap().to_owned();
+        let spec = MOVES.get(&Choices::FLAMETHROWER).unwrap().to_owned();
+        let (phys_rolls, _) = calculate_both_damage_rolls(&state, phys, MOVES.get(&Choices::SPLASH).unwrap().to_owned(), true);
+        let mut state_no_solar = state.clone();
+        state_no_solar.side_one.get_active().ability = Abilities::BLAZE;
+        let (phys_base_rolls, _) = calculate_both_damage_rolls(&state_no_solar, MOVES.get(&Choices::SCRATCH).unwrap().to_owned(), MOVES.get(&Choices::SPLASH).unwrap().to_owned(), true);
+        assert_eq!(phys_rolls, phys_base_rolls);
+        let (spec_rolls, _) = calculate_both_damage_rolls(&state, spec, MOVES.get(&Choices::SPLASH).unwrap().to_owned(), true);
+        let (spec_base_rolls, _) = calculate_both_damage_rolls(&state_no_solar, MOVES.get(&Choices::FLAMETHROWER).unwrap().to_owned(), MOVES.get(&Choices::SPLASH).unwrap().to_owned(), true);
+        assert!(spec_rolls.unwrap()[0] > spec_base_rolls.unwrap()[0]);
+
+        let snapshot = state.serialize();
+        let res = generate_instructions_from_move_pair(
+            &mut state,
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            false,
+        );
+        state.apply_instructions(&res[0].instruction_list);
+        assert_eq!(state.side_one.get_active().hp, 140);
+        state.reverse_instructions(&res[0].instruction_list);
+        assert_eq!(state.serialize(), snapshot);
+    }
+
+    #[test]
+    fn test_phase0_slush_rush_in_snow_and_typeless_tera() {
+        let mut state = State::default();
+        state.weather.weather_type = Weather::SNOW;
+        state.weather.turns_remaining = 5;
+        state.side_one.get_active().ability = Abilities::SLUSHRUSH;
+        state.side_one.get_active().speed = 80;
+        state.side_two.get_active().speed = 120;
+        let c1 = MOVES.get(&Choices::TACKLE).unwrap().to_owned();
+        let c2 = MOVES.get(&Choices::TACKLE).unwrap().to_owned();
+        assert_eq!(
+            SideMovesFirst::SideOne,
+            moves_first(&state, &c1, &c2, &mut StateInstructions::default())
+        );
+
+        state.side_one.get_active().tera_type = PokemonType::TYPELESS;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].id = Choices::TACKLE;
+        let (opts, _) = state.root_get_all_options();
+        assert!(opts.iter().all(|o| !matches!(o, MoveChoice::MoveTera(_))));
+    }
+
+    #[test]
+    #[cfg(feature = "gen9")]
+    fn test_phase0_prankster_self_buffs_vs_dark() {
+        let mut state = State::default();
+        state.side_one.get_active().ability = Abilities::PRANKSTER;
+        state.side_two.get_active().types.0 = PokemonType::DARK;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].id = Choices::CALMMIND;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].choice = MOVES.get(&Choices::CALMMIND).unwrap().to_owned();
+        state.side_one.get_active().moves[&PokemonMoveIndex::M1].id = Choices::TAILWIND;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M1].choice = MOVES.get(&Choices::TAILWIND).unwrap().to_owned();
+        state.side_two.get_active().moves[&PokemonMoveIndex::M0].id = Choices::SPLASH;
+        state.side_two.get_active().moves[&PokemonMoveIndex::M0].choice = MOVES.get(&Choices::SPLASH).unwrap().to_owned();
+
+        let cm_res = generate_instructions_from_move_pair(
+            &mut state,
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            false,
+        );
+        let mut s_cm = state.clone();
+        s_cm.apply_instructions(&cm_res[0].instruction_list);
+        assert_eq!(s_cm.side_one.special_attack_boost, 1);
+        assert_eq!(s_cm.side_one.special_defense_boost, 1);
+
+        let tw_res = generate_instructions_from_move_pair(
+            &mut state,
+            &MoveChoice::Move(PokemonMoveIndex::M1),
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            false,
+        );
+        let mut s_tw = state.clone();
+        s_tw.apply_instructions(&tw_res[0].instruction_list);
+        assert!(s_tw.side_one.side_conditions.tailwind > 0);
+    }
+
+    #[test]
+    fn test_phase0_pivot_second_move_saved_choice_consistent() {
+        let mut state = State::default();
+        state.side_one.get_active().speed = 150;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].id = Choices::TACKLE;
+        state.side_one.get_active().moves[&PokemonMoveIndex::M0].choice = MOVES.get(&Choices::TACKLE).unwrap().to_owned();
+        state.side_two.get_active().speed = 50;
+        state.side_two.get_active().moves[&PokemonMoveIndex::M0].id = Choices::UTURN;
+        state.side_two.get_active().moves[&PokemonMoveIndex::M0].choice = MOVES.get(&Choices::UTURN).unwrap().to_owned();
+        state.side_two.pokemon.pkmn[1].hp = 100;
+        state.side_two.pokemon.pkmn[1].maxhp = 100;
+
+        let snapshot = state.serialize();
+        let res = generate_instructions_from_move_pair(
+            &mut state,
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            false,
+        );
+        assert_eq!(state.serialize(), snapshot);
+        state.apply_instructions(&res[0].instruction_list);
+        assert!(state.side_two.force_switch);
+        assert_eq!(state.side_one.switch_out_move_second_saved_move, Choices::NONE);
+        state.reverse_instructions(&res[0].instruction_list);
+        assert_eq!(state.serialize(), snapshot);
     }
 }

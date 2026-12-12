@@ -264,6 +264,10 @@ define_enum_with_from_str! {
         FALINKSITE,
         RAICHUNITEX,
         RAICHUNITEY,
+        HEATROCK,
+        DAMPROCK,
+        SMOOTHROCK,
+        ICYROCK,
     },
     default = UNKNOWNITEM
 }

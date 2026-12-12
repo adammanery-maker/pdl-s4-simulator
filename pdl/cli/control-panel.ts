@@ -344,10 +344,17 @@ async function startBot(start: ControlStart): Promise<void> {
 	const searchThreads = IS_CLOUD_CONSTRAINED ? '1' : '2';
 	// INFO is required because startup detection watches for "Waiting for a gen9pdls4 challenge".
 	const logLevel = 'INFO';
+	const hasSunCore = (exp: string) =>
+		/sunny\s*day|drought/i.test(exp) && /ability:\s*(?:chlorophyll|solar\s*power)/i.test(exp);
+	const useSunV2 = teamMode === 'random'
+		? getAllSampleTeams(teamKey).some(hasSunCore)
+		: hasSunCore(start.teamExport);
 	const startedBot = spawnCollected(python, [
 		'run.py', '--websocket-uri', `ws://127.0.0.1:${SHOWDOWN_PORT}/showdown/websocket`,
 		'--ps-username', psUsername, '--bot-mode', 'accept_challenge', '--pokemon-format', PDL_FORMAT_ID,
 		'--pdl-belief-data', BELIEF_PATH, '--pdl-team-id', teamKey, '--belief-engine', 'posterior',
+		'--pdl-weather-eval', 'on',
+		...(useSunV2 ? ['--pdl-sun-policy', 'sun-sequence-v2'] : []),
 		'--belief-zero-policy', 'restore', '--team-name', teamPath,
 		'--room-name', 'lobby',
 		'--local-no-security', '--search-time-ms', searchTimeMs, '--search-threads', searchThreads,

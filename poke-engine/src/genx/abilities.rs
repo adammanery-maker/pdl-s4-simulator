@@ -33,6 +33,14 @@ pub const WEATHER_ABILITY_TURNS: i8 = -1;
 ))]
 pub const WEATHER_ABILITY_TURNS: i8 = 5;
 
+fn ability_weather_turns(item: Items, weather_rock: Items) -> i8 {
+    if WEATHER_ABILITY_TURNS > 0 && item == weather_rock {
+        8
+    } else {
+        WEATHER_ABILITY_TURNS
+    }
+}
+
 define_enum_with_from_str! {
     #[repr(i16)]
     #[derive(PartialEq, Debug, Clone, Copy)]
@@ -884,17 +892,18 @@ pub fn ability_after_damage_hit(
             }
         }
         Abilities::SANDSPIT => {
+            let weather_turns = ability_weather_turns(defending_pkmn.item, Items::SMOOTHROCK);
             if damage_dealt > 0 && state.weather.weather_type != Weather::SAND {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::SAND,
-                        new_weather_turns_remaining: WEATHER_ABILITY_TURNS,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::SAND;
-                state.weather.turns_remaining = WEATHER_ABILITY_TURNS;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         Abilities::SEEDSOWER => {
@@ -1234,8 +1243,7 @@ pub fn ability_end_of_turn(
             if state.weather_is_active(&Weather::HARSHSUN) || state.weather_is_active(&Weather::SUN)
             {
                 let active_pkmn = state.get_side(side_ref).get_active();
-                let damage_dealt =
-                    cmp::min(active_pkmn.maxhp / 8, active_pkmn.maxhp - active_pkmn.hp);
+                let damage_dealt = cmp::min(active_pkmn.maxhp / 8, active_pkmn.hp);
                 if damage_dealt > 0 {
                     instructions
                         .instruction_list
@@ -1248,7 +1256,7 @@ pub fn ability_end_of_turn(
             }
         }
         Abilities::ICEBODY => {
-            if state.weather_is_active(&Weather::HAIL) {
+            if state.weather_is_active(&Weather::HAIL) || state.weather_is_active(&Weather::SNOW) {
                 let active_pkmn = state.get_side(side_ref).get_active();
                 let health_recovered =
                     cmp::min(active_pkmn.maxhp / 16, active_pkmn.maxhp - active_pkmn.hp);
@@ -1498,17 +1506,18 @@ pub fn ability_on_switch_in(
             attacking_side.volatile_status_durations.slowstart = 6;
         }
         Abilities::DROUGHT | Abilities::ORICHALCUMPULSE => {
+            let weather_turns = ability_weather_turns(active_pkmn.item, Items::HEATROCK);
             if state.weather.weather_type != Weather::SUN {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::SUN,
-                        new_weather_turns_remaining: WEATHER_ABILITY_TURNS,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::SUN;
-                state.weather.turns_remaining = WEATHER_ABILITY_TURNS;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         Abilities::DESOLATELAND => {
@@ -1540,17 +1549,18 @@ pub fn ability_on_switch_in(
             }
         }
         Abilities::SANDSTREAM => {
+            let weather_turns = ability_weather_turns(active_pkmn.item, Items::SMOOTHROCK);
             if state.weather.weather_type != Weather::SAND {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::SAND,
-                        new_weather_turns_remaining: WEATHER_ABILITY_TURNS,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::SAND;
-                state.weather.turns_remaining = WEATHER_ABILITY_TURNS;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         Abilities::INTIMIDATE => {
@@ -1747,6 +1757,7 @@ pub fn ability_on_switch_in(
             }
         }
         Abilities::SNOWWARNING => {
+            let weather_turns = ability_weather_turns(active_pkmn.item, Items::ICYROCK);
             #[cfg(any(feature = "gen9", feature = "champions"))]
             let weather_type = Weather::SNOW;
             #[cfg(not(any(feature = "gen9", feature = "champions")))]
@@ -1757,12 +1768,12 @@ pub fn ability_on_switch_in(
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: weather_type,
-                        new_weather_turns_remaining: WEATHER_ABILITY_TURNS,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = weather_type;
-                state.weather.turns_remaining = WEATHER_ABILITY_TURNS;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         Abilities::PSYCHICSURGE => {
@@ -1780,17 +1791,18 @@ pub fn ability_on_switch_in(
             }
         }
         Abilities::DRIZZLE => {
+            let weather_turns = ability_weather_turns(active_pkmn.item, Items::DAMPROCK);
             if state.weather.weather_type != Weather::RAIN {
                 instructions
                     .instruction_list
                     .push(Instruction::ChangeWeather(ChangeWeather {
                         new_weather: Weather::RAIN,
-                        new_weather_turns_remaining: WEATHER_ABILITY_TURNS,
+                        new_weather_turns_remaining: weather_turns,
                         previous_weather: state.weather.weather_type,
                         previous_weather_turns_remaining: state.weather.turns_remaining,
                     }));
                 state.weather.weather_type = Weather::RAIN;
-                state.weather.turns_remaining = WEATHER_ABILITY_TURNS;
+                state.weather.turns_remaining = weather_turns;
             }
         }
         _ => {}
@@ -1816,7 +1828,23 @@ pub fn ability_modify_attack_being_used(
             feature = "gen7"
         ))]
         Abilities::PRANKSTER => {
+            let targets_opponent = attacker_choice.target == MoveTarget::Opponent
+                && attacker_choice.side_condition.is_none()
+                && (attacker_choice.flags.protect
+                    || attacker_choice
+                        .status
+                        .as_ref()
+                        .map_or(false, |s| s.target == MoveTarget::Opponent)
+                    || attacker_choice
+                        .boost
+                        .as_ref()
+                        .map_or(false, |b| b.target == MoveTarget::Opponent)
+                    || attacker_choice
+                        .volatile_status
+                        .as_ref()
+                        .map_or(false, |v| v.target == MoveTarget::Opponent));
             if attacker_choice.category == MoveCategory::Status
+                && targets_opponent
                 && defending_side
                     .get_active_immutable()
                     .has_type(&PokemonType::DARK)
@@ -2005,7 +2033,10 @@ pub fn ability_modify_attack_being_used(
             }
         }
         Abilities::SOLARPOWER => {
-            if state.weather_is_active(&Weather::SUN) {
+            if (state.weather_is_active(&Weather::SUN)
+                || state.weather_is_active(&Weather::HARSHSUN))
+                && attacker_choice.category == MoveCategory::Special
+            {
                 attacker_choice.base_power *= 1.5;
             }
         }

@@ -515,7 +515,7 @@ impl Pokemon {
                     continue;
                 }
                 vec.push(MoveChoice::Move(iter.pokemon_move_index));
-                if can_tera {
+                if can_tera && self.tera_type != PokemonType::TYPELESS {
                     vec.push(MoveChoice::MoveTera(iter.pokemon_move_index));
                 }
                 if side_can_mega && self.can_mega_evolve() {

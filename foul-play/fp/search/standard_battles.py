@@ -178,20 +178,25 @@ def _sample_pokemon(pkmn: Pokemon, mode, rng=None):
     pokemon_guaranteed_move(pkmn)
     set_most_likely_hidden_power(pkmn, mode)
 
+    def _pick_weighted(items, *, attr_path=False):
+        if uses_weighted:
+            weights = [
+                max(0.0, float(c.pkmn_set.count if attr_path else c.count))
+                for c in items
+            ]
+            if sum(weights) > 0:
+                return deepcopy(rng.choices(items, weights=weights)[0])
+        return deepcopy(rng.choice(items))
+
     # 1: TeamDatasets is not emptied and `get_all_remaining_sets` returned at least one set
     # Generic TeamDatasets counts are not indicative of an actual distribution.
     # PDL belief datasets explicitly opt into weighted candidate sampling.
     # Skip this step an amount of the time to get some variety
     # if at least 1 move is known
     remaining_team_sets = mode.team_datasets.get_all_remaining_sets(pkmn)
-    if remaining_team_sets and (not pkmn.moves or rng.random() < 0.75):
-        if getattr(mode.team_datasets, "uses_weighted_set_counts", False):
-            sampled_set = deepcopy(rng.choices(
-                remaining_team_sets,
-                weights=[candidate.pkmn_set.count for candidate in remaining_team_sets],
-            )[0])
-        else:
-            sampled_set = deepcopy(rng.choice(remaining_team_sets))
+    uses_weighted = getattr(mode.team_datasets, "uses_weighted_set_counts", False)
+    if remaining_team_sets and (uses_weighted or not pkmn.moves or rng.random() < 0.75):
+        sampled_set = _pick_weighted(remaining_team_sets, attr_path=True)
         populate_pkmn_from_set(pkmn, sampled_set, source="teamdatasets-full")
         return
 
@@ -205,13 +210,7 @@ def _sample_pokemon(pkmn: Pokemon, mode, rng=None):
         if s.pkmn_set.set_makes_sense(pkmn) and s.set_makes_logical_sense()
     ]
     if remaining_team_sets:
-        if getattr(mode.team_datasets, "uses_weighted_set_counts", False):
-            sampled_set = deepcopy(rng.choices(
-                remaining_team_sets,
-                weights=[candidate.pkmn_set.count for candidate in remaining_team_sets],
-            )[0].pkmn_set)
-        else:
-            sampled_set = deepcopy(rng.choice(remaining_team_sets).pkmn_set)
+        sampled_set = _pick_weighted(remaining_team_sets, attr_path=True).pkmn_set
         moves = sample_pokemon_moveset_with_known_pkmn_set(pkmn, sampled_set, mode, rng)
         sampled_set = PredictedPokemonSet(
             pkmn_set=sampled_set,
@@ -239,6 +238,49 @@ def _sample_pokemon(pkmn: Pokemon, mode, rng=None):
             pkmn_moveset=PokemonMoveset(moves=moves),
         )
         populate_pkmn_from_set(pkmn, sampled_set, source="smogonsets")
+        return
+
+    # 4: Staged relaxation fallback before ever leaving an opponent mon with 0 moves
+    all_team_sets = mode.team_datasets.get_pkmn_sets_from_pkmn_name(pkmn)
+    if all_team_sets:
+        for kw, src in (
+            ({"speed_check": False, "tera_check": False}, "teamdatasets-relaxed-speed"),
+            (
+                {"match_ability": False, "match_item": False, "speed_check": False, "tera_check": False},
+                "teamdatasets-relaxed-traits",
+            ),
+        ):
+            relaxed_full = [s for s in all_team_sets if s.full_set_pkmn_can_have_set(pkmn, **kw)]
+            if relaxed_full:
+                sampled_set = _pick_weighted(relaxed_full, attr_path=True)
+                populate_pkmn_from_set(pkmn, sampled_set, source=src)
+                return
+
+        relaxed_partial = [
+            s for s in all_team_sets
+            if s.pkmn_set.set_makes_sense(pkmn, speed_check=False, match_tera=False)
+        ] or list(all_team_sets)
+        base_cand = _pick_weighted(relaxed_partial, attr_path=True)
+        obs_moves = [m.name for m in pkmn.moves]
+        merged_moves = tuple((obs_moves + [m for m in base_cand.pkmn_moveset.moves if m not in obs_moves])[:4])
+        populate_pkmn_from_set(
+            pkmn,
+            PredictedPokemonSet(pkmn_set=base_cand.pkmn_set, pkmn_moveset=PokemonMoveset(moves=merged_moves)),
+            source="teamdatasets-relaxed-merged",
+        )
+        return
+
+    all_smogon = mode.smogon_sets.get_pkmn_sets_from_pkmn_name(pkmn)
+    if all_smogon:
+        sampled_smogon = _pick_weighted(all_smogon)
+        moves = sample_pokemon_moveset_with_known_pkmn_set(pkmn, sampled_smogon, mode, rng)
+        obs_moves = [m.name for m in pkmn.moves]
+        merged_moves = tuple((obs_moves + [m for m in moves if m not in obs_moves])[:4])
+        populate_pkmn_from_set(
+            pkmn,
+            PredictedPokemonSet(pkmn_set=sampled_smogon, pkmn_moveset=PokemonMoveset(moves=merged_moves)),
+            source="smogonsets-relaxed",
+        )
         return
 
     logger.warning(f"Could not sample {pkmn.name}")

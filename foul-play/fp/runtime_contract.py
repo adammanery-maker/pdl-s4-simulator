@@ -7,15 +7,13 @@ import json
 import sys
 
 
-RUNTIME_ID = "pdl-s4-foul-play-showdown-local-v5"
+RUNTIME_ID = "pdl-s4-foul-play-showdown-local-v6"
 OBSERVATION_SCHEMA = "pdl.observed-battle.v1"
-EXPECTED_ENGINE = ("poke-engine", "0.0.48", "genx-static-v0.0.48-boost-relevance-v1")
-EXPECTED_EVALUATOR_SHA256 = "5c013486e9a07bb04f345518431e648a2884893e8a7acc69991c8a3f8bbde397"
-EXPECTED_ENGINE_SOURCE_SHA256 = "c3662dc2f231fca047dc05141f0af8c395d50b43869492dbd56c386d4c2f5eda"
+EXPECTED_ENGINE = ("poke-engine", "0.0.48", "genx-static-v0.0.48-weather-v1-mech-v1")
+EXPECTED_EVALUATOR_SHA256 = "5784f3fc7cb62b01606412e66f397732b5a65b32d18e01b232e7b6a0433d48a3"
+EXPECTED_ENGINE_SOURCE_SHA256 = "b92b1c0b637364a865e577840046093c7ce339bc073957f22c9436c084b94ad7"
 VALID_ENGINE_SOURCE_SHA256S = {
     EXPECTED_ENGINE_SOURCE_SHA256,
-    "0dd86e8b2d8485146456b585a19800841bac0f229380fcfd64ea85af3b3bce9b",
-    "43762be14db014583c88dbe6e57965928b593e6a65152a77436a52045ed94249",
 }
 
 
@@ -79,10 +77,12 @@ def runtime_contract(config: object | None = None) -> dict[str, object]:
         )
 
     fixed_iterations = None if config is None else getattr(config, "evaluation_fixed_iterations", None)
+    total_iteration_budget = None if config is None else getattr(config, "pdl_total_iteration_budget", None)
+    effective_fixed_iterations = total_iteration_budget if total_iteration_budget is not None else fixed_iterations
     resolved_configuration = ({
         "offlineRuntime": offline, "searchEngine": search_engine, "actionPolicy": action_policy,
-        "fixedIterations": fixed_iterations, "searchThreads": 1, "seedScheme": "sha256-v1",
-    } if fixed_iterations is not None else {
+        "fixedIterations": effective_fixed_iterations, "searchThreads": 1, "seedScheme": "sha256-v1",
+    } if effective_fixed_iterations is not None else {
         "offlineRuntime": offline, "searchEngine": search_engine, "actionPolicy": action_policy,
     })
     sun_policy = "none" if config is None else str(getattr(config, "pdl_sun_policy", "none"))
@@ -91,9 +91,32 @@ def runtime_contract(config: object | None = None) -> dict[str, object]:
             "sunPolicy": sun_policy,
             "candidateId": str(getattr(config, "pdl_candidate_id", "")),
         })
+    if config is not None:
+        weather_eval = str(getattr(config, "pdl_weather_eval", "on"))
+        if weather_eval != "on":
+            resolved_configuration["weatherEval"] = weather_eval
+        conditional_compute = str(getattr(config, "pdl_conditional_compute", "auto"))
+        if conditional_compute != "auto":
+            resolved_configuration["conditionalCompute"] = conditional_compute
+        adaptive_world_doubling = bool(getattr(config, "pdl_adaptive_world_doubling", True))
+        if not adaptive_world_doubling:
+            resolved_configuration["adaptiveWorldDoubling"] = False
+        if str(getattr(config, "pdl_trick_room_eval", "off")) != "off":
+            resolved_configuration["trickRoomEval"] = str(getattr(config, "pdl_trick_room_eval"))
+        if str(getattr(config, "pdl_info_aware_opp", "off")) != "off":
+            resolved_configuration["infoAwareOpp"] = str(getattr(config, "pdl_info_aware_opp"))
+        if str(getattr(config, "pdl_posterior_splice", "off")) != "off":
+            resolved_configuration["posteriorSplice"] = str(getattr(config, "pdl_posterior_splice"))
+        if getattr(config, "pdl_prior_server", None):
+            resolved_configuration["priorServer"] = str(getattr(config, "pdl_prior_server"))
+        critic_weight = float(getattr(config, "pdl_critic_weight", 0.0) or 0.0)
+        if critic_weight != 0.0:
+            resolved_configuration["criticWeight"] = critic_weight
+        if total_iteration_budget is not None:
+            resolved_configuration["totalIterationBudget"] = int(total_iteration_budget)
 
     return {
-        "id": "pdl-s4-foul-play-eval-fixediter-v1" if fixed_iterations is not None else RUNTIME_ID,
+        "id": "pdl-s4-foul-play-eval-fixediter-v1" if effective_fixed_iterations is not None else RUNTIME_ID,
         "authoritativeEngine": "pokemon-showdown-local",
         "agent": "foul-play",
         "searchEngine": f"poke-engine-{search_engine}",
@@ -109,7 +132,7 @@ def runtime_contract(config: object | None = None) -> dict[str, object]:
             "sourceSha256": fingerprint,
             "engineSourceSha256": engine_source_fingerprint,
             "feature": "terastallization",
-            "components": ["pokemon", "hazards", "active_effects", "boosts", "tera", "side_conditions"],
+            "components": ["pokemon", "hazards", "active_effects", "boosts", "tera", "side_conditions", "weather"],
         },
     }
 

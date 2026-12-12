@@ -10,6 +10,7 @@ const {
 	parseBattleTelemetry,
 } = require('../../../dist/pdl/playoffs/adaptation');
 const { sliceBeliefForMatchup } = require('../../../dist/pdl/playoffs/runner');
+const { applySeason4SeedsToPool, loadSeason4SeedBundle } = require('../../../dist/pdl/playoffs/s4-seeder');
 
 describe('PDL S4 playoff adaptation engine', () => {
 	const root = join(__dirname, '..', '..', '..');
@@ -75,5 +76,35 @@ describe('PDL S4 playoff adaptation engine', () => {
 		});
 		assert(events.some(e => e.kind === 'move-tech' || e.kind === 'item-spread-tech'), 'Should emit Tier-2 adaptation event');
 		assert(nextPool.some(v => v.generation === 1), 'Should append newly mutated R1 challenger variant');
+	});
+
+	it('seeds all 8 coaches from the 30 real Season 4 replays with legal squads and real habits', () => {
+		const bundle = loadSeason4SeedBundle(join(root, 'pdl/data/s4-replays.json'));
+		assert.strictEqual(bundle.replayCount, 30);
+		assert.strictEqual(bundle.byCoach.size, 8);
+
+		const jordan = bundle.byCoach.get('jordan');
+		assert(jordan.speciesEvidence.shiftry.moves.quickattack >= 1, 'Jordan Shiftry should record Quick Attack from S4');
+		assert(jordan.speciesEvidence.shiftry.teraTypes.poison >= 1, 'Jordan Shiftry should record Tera Poison from S4');
+
+		const adam = bundle.byCoach.get('adam');
+		assert(adam.speciesEvidence.scovillain.moves.spicyextract >= 1, 'Adam Scovillain should record Spicy Extract from S4');
+
+		for (const slug of ['adam', 'zander', 'jordan', 'steve', 'nick', 'greg', 'connor', 'jon']) {
+			const basePool = loadInitialCoachPool(slug, catalog, belief);
+			const seededPool = applySeason4SeedsToPool(slug, basePool, bundle.byCoach.get(slug), belief, usage);
+			assert(seededPool.length >= basePool.length, `${slug} seeded pool should keep all presets`);
+			const s4Variants = seededPool.filter(v => v.id.includes('-s4-'));
+			assert(s4Variants.length >= 1, `${slug} should seed at least 1 real validated S4 squad`);
+		}
+	});
+
+	it('detects Sun cores for any coach (Adam, Greg, Jon) and rejects non-Sun teams', () => {
+		const { teamHasSunCore } = require('../../../dist/pdl/playoffs/runner');
+		assert.strictEqual(teamHasSunCore(catalog.adam[0].export), true, 'Adam Sun preset should trigger sun-sequence-v2');
+		assert.strictEqual(teamHasSunCore(catalog.greg[2].export), true, 'Greg Sun preset should trigger sun-sequence-v2');
+		assert.strictEqual(teamHasSunCore(catalog.jon[2].export), true, 'Jon Sun preset should trigger sun-sequence-v2');
+		assert.strictEqual(teamHasSunCore(catalog.greg[0].export), false, 'Greg non-Sun preset should not trigger sun-sequence-v2');
+		assert.strictEqual(teamHasSunCore(catalog.zander[0].export), false, 'Zander non-Sun preset should not trigger sun-sequence-v2');
 	});
 });

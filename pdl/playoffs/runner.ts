@@ -8,6 +8,7 @@ import { buildTrialEvidence } from '../batch/evidence';
 import { createTrialArtifact } from '../batch/artifacts';
 import { CANONICAL_RUNTIME } from '../batch/runtime';
 import { runFoulPlayTrial } from '../batch/run-trial';
+import type { PdlSunPolicy } from '../batch/types';
 import type { FoulPlayBeliefData } from '../sampling/foul-play-export';
 import {
 	buildSeriesBelief,
@@ -19,6 +20,13 @@ import {
 	pickVariantDeterministic,
 	type PublicUsageData,
 } from './adaptation';
+import {
+	applySeason4SeedsToPool,
+	cloneSeasonEvidence,
+	pickHabitualLead,
+	loadSeason4SeedBundle,
+	type Season4SeedBundle,
+} from './s4-seeder';
 import type {
 	AdaptationEvent,
 	CoachTeamVariant,
@@ -35,11 +43,14 @@ export interface PlayoffRunnerOptions {
 	readonly beliefPath: string;
 	readonly catalogPath: string;
 	readonly usagePath: string;
+	readonly replaysPath?: string;
 	readonly outputDirectory: string;
 	readonly rounds: number;
 	readonly gamesPerRound: number;
 	readonly concurrency: number;
 	readonly fixedIterations: number;
+	readonly worlds: number;
+	readonly nearBestRatio: number;
 	readonly searchTimeMs: number;
 	readonly timeoutMs: number;
 	readonly resume: boolean;
@@ -53,6 +64,11 @@ interface SeriesSpec {
 	readonly sideB: string;
 	readonly seedPoolA?: CoachTeamVariant[];
 	readonly seedPoolB?: CoachTeamVariant[];
+}
+
+export function teamHasSunCore(exported: string): boolean {
+	return /sunny\s*day|drought/i.test(exported)
+		&& /ability:\s*(?:chlorophyll|solar\s*power)/i.test(exported);
 }
 
 function sha256Hex(material: string): string {
@@ -179,6 +195,7 @@ export async function runAdaptiveSeries(
 	fullBelief: FoulPlayBeliefData,
 	catalog: Record<string, readonly { index: number; name: string; export: string }[]>,
 	usage: PublicUsageData,
+	seasonSeeds: Season4SeedBundle,
 ): Promise<SeriesResult> {
 	const seriesDir = join(options.outputDirectory, spec.seriesId);
 	const statePath = join(seriesDir, 'series-result.json');
@@ -192,15 +209,17 @@ export async function runAdaptiveSeries(
 	mkdirSync(seriesDir, { recursive: true });
 
 	const baseBelief = sliceBeliefForMatchup(fullBelief, spec.sideA, spec.sideB);
+	const seedA = seasonSeeds.byCoach.get(toID(spec.sideA));
+	const seedB = seasonSeeds.byCoach.get(toID(spec.sideB));
 	let poolA: CoachTeamVariant[] = spec.seedPoolA?.length
 		? spec.seedPoolA.map(v => ({ ...v }))
-		: loadInitialCoachPool(spec.sideA, catalog, baseBelief);
+		: applySeason4SeedsToPool(spec.sideA, loadInitialCoachPool(spec.sideA, catalog, baseBelief), seedA, baseBelief, usage);
 	let poolB: CoachTeamVariant[] = spec.seedPoolB?.length
 		? spec.seedPoolB.map(v => ({ ...v }))
-		: loadInitialCoachPool(spec.sideB, catalog, baseBelief);
+		: applySeason4SeedsToPool(spec.sideB, loadInitialCoachPool(spec.sideB, catalog, baseBelief), seedB, baseBelief, usage);
 
-	const observedA: Record<string, ObservedSpeciesEvidence> = {};
-	const observedB: Record<string, ObservedSpeciesEvidence> = {};
+	const observedA: Record<string, ObservedSpeciesEvidence> = cloneSeasonEvidence(seedA);
+	const observedB: Record<string, ObservedSpeciesEvidence> = cloneSeasonEvidence(seedB);
 	const mvpCountsA: Record<string, number> = {};
 	const mvpCountsB: Record<string, number> = {};
 	const rounds: RoundSummary[] = [];
@@ -313,11 +332,19 @@ export async function runAdaptiveSeries(
 
 			const port = await acquireFreePort();
 			let trialResult;
+			const sunPolicies: Partial<Record<'p1' | 'p2', PdlSunPolicy>> = {};
+			if (teamHasSunCore(p1Var.exported)) sunPolicies.p1 = 'sun-sequence-v2';
+			if (teamHasSunCore(p2Var.exported)) sunPolicies.p2 = 'sun-sequence-v2';
 			try {
 				trialResult = await runFoulPlayTrial({
 					simulatorRoot: options.simulatorRoot,
 					foulPlayRoot: options.foulRoot,
 					artifact,
+					sunPolicies: Object.keys(sunPolicies).length ? sunPolicies : undefined,
+					forcedLeads: {
+						p1: pickHabitualLead(p1Var.exported, forward ? seedA : seedB, `${trialId}|lead1`),
+						p2: pickHabitualLead(p2Var.exported, forward ? seedB : seedA, `${trialId}|lead2`),
+					},
 					searchTimeMs: options.searchTimeMs,
 					beliefSamples: 1,
 					beliefEngine: 'posterior',
@@ -326,6 +353,8 @@ export async function runAdaptiveSeries(
 					port,
 					evaluation: {
 						fixedIterations: options.fixedIterations,
+						worlds: options.worlds,
+						nearBestRatio: options.nearBestRatio,
 						mctsSeed,
 						beliefSeed,
 						worldSeed,
@@ -534,6 +563,7 @@ export function renderPlayoffReport(bracket: {
 	roundsPerSeries: number;
 	gamesPerRound: number;
 	fixedIterations: number;
+	seasonReplaysSeeded?: number;
 	series: SeriesResult[];
 	standings: { place: string; coach: string; note: string }[];
 }): string {
@@ -542,7 +572,8 @@ export function renderPlayoffReport(bracket: {
 		'',
 		`- **Generated**: ${bracket.generatedAt}`,
 		`- **Simulation Format**: ${bracket.roundsPerSeries} adaptive rounds × ${bracket.gamesPerRound} games per round (**${bracket.roundsPerSeries * bracket.gamesPerRound} games per matchup**, 600 games total)`,
-		`- **Engine**: Foul Play ` + '`v5`' + ` MCTS (${bracket.fixedIterations.toLocaleString()} iterations/turn) + Bayesian Posterior Belief + Tier-2 Inter-Round Prep Adaptation`,
+		`- **Engine**: Foul Play ` + '`candidate-v2` (`v6` / `genx-static-v0.0.48-weather-v1-mech-v1`)' + ` MCTS (${bracket.fixedIterations.toLocaleString()} iterations/turn) + Weather Evaluator ON + ` + '`sun-sequence-v2`' + ` on Sun squads + Bayesian Posterior Belief + Tier-2 Inter-Round Prep Adaptation`,
+		`- **Season 4 Replay Seeding**: ${bracket.seasonReplaysSeeded || 0} real Season 4 replays ingested (starting scouting beliefs + real S4 squad pool & bring-rate priors)`,
 		`- **P1/P2 Fairness**: Paired forward & reverse orientations in every round`,
 		'',
 		'## Final Projected Standings',
@@ -602,27 +633,30 @@ export async function runPlayoffTournament(options: PlayoffRunnerOptions): Promi
 	const fullBelief = JSON.parse(readFileSync(options.beliefPath, 'utf8')) as FoulPlayBeliefData;
 	const catalog = JSON.parse(readFileSync(options.catalogPath, 'utf8')) as Record<string, readonly { index: number; name: string; export: string }[]>;
 	const usage = JSON.parse(readFileSync(options.usagePath, 'utf8')) as PublicUsageData;
+	const defaultReplaysPath = resolve(options.simulatorRoot, 'pdl', 'data', 's4-replays.json');
+	const seasonSeeds = loadSeason4SeedBundle(options.replaysPath || defaultReplaysPath);
 
-	console.log(`=== STARTING PDL S4 PLAYOFF SIMULATOR ===`);
+	console.log(`=== STARTING PDL S4 PLAYOFF SIMULATOR (candidate-v2 + Weather Eval + sun-sequence-v2) ===`);
 	console.log(`Output: ${options.outputDirectory}`);
+	console.log(`Season 4 Replays Seeded: ${seasonSeeds.replayCount} (${seasonSeeds.byCoach.size} coaches)`);
 	console.log(`Format: ${options.rounds} rounds x ${options.gamesPerRound} games (${options.rounds * options.gamesPerRound} games/series) | Concurrency: ${options.concurrency} | MCTS Iterations: ${options.fixedIterations}`);
 
 	// Round 1 of Bracket (4 matchups)
 	const sf1 = await runAdaptiveSeries(
 		{ seriesId: '01-sf1-adam-vs-zander', stage: 'semifinal-a', title: 'Semifinal A', sideA: 'adam', sideB: 'zander' },
-		options, fullBelief, catalog, usage,
+		options, fullBelief, catalog, usage, seasonSeeds,
 	);
 	const sf2 = await runAdaptiveSeries(
 		{ seriesId: '02-sf2-jordan-vs-steve', stage: 'semifinal-b', title: 'Semifinal B', sideA: 'jordan', sideB: 'steve' },
-		options, fullBelief, catalog, usage,
+		options, fullBelief, catalog, usage, seasonSeeds,
 	);
 	const fifth = await runAdaptiveSeries(
 		{ seriesId: '03-5th-nick-vs-greg', stage: 'fifth-place', title: '5th-Place Match', sideA: 'nick', sideB: 'greg' },
-		options, fullBelief, catalog, usage,
+		options, fullBelief, catalog, usage, seasonSeeds,
 	);
 	const toilet = await runAdaptiveSeries(
 		{ seriesId: '04-toilet-connor-vs-jon', stage: 'toilet-bowl', title: 'Toilet Bowl', sideA: 'connor', sideB: 'jon' },
-		options, fullBelief, catalog, usage,
+		options, fullBelief, catalog, usage, seasonSeeds,
 	);
 
 	// Carry finalists' & bronze contenders' top evolved lineups from Semifinals into Finals/Bronze!
@@ -641,7 +675,7 @@ export async function runPlayoffTournament(options: PlayoffRunnerOptions): Promi
 			seedPoolA: capCoachPoolForFinals(sf1WinnerPool),
 			seedPoolB: capCoachPoolForFinals(sf2WinnerPool),
 		},
-		options, fullBelief, catalog, usage,
+		options, fullBelief, catalog, usage, seasonSeeds,
 	);
 	const bronze = await runAdaptiveSeries(
 		{
@@ -653,7 +687,7 @@ export async function runPlayoffTournament(options: PlayoffRunnerOptions): Promi
 			seedPoolA: capCoachPoolForFinals(sf1LoserPool),
 			seedPoolB: capCoachPoolForFinals(sf2LoserPool),
 		},
-		options, fullBelief, catalog, usage,
+		options, fullBelief, catalog, usage, seasonSeeds,
 	);
 
 	const allSeries = [sf1, sf2, fifth, toilet, finals, bronze];
@@ -684,6 +718,7 @@ export async function runPlayoffTournament(options: PlayoffRunnerOptions): Promi
 		roundsPerSeries: options.rounds,
 		gamesPerRound: options.gamesPerRound,
 		fixedIterations: options.fixedIterations,
+		seasonReplaysSeeded: seasonSeeds.replayCount,
 		series: allSeries,
 		standings,
 	}), 'utf8');

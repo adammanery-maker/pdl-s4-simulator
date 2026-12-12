@@ -1,11 +1,14 @@
 use pyo3::prelude::*;
 use pyo3::types::PyType;
 use pyo3::{pyfunction, pymethods, pymodule, wrap_pyfunction, Bound, PyResult};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use poke_engine::choices::{Choices, MoveCategory, MOVES};
 use poke_engine::engine::abilities::Abilities;
-use poke_engine::engine::evaluate::{evaluate, evaluate_breakdown};
+use poke_engine::engine::evaluate::{
+    evaluate, evaluate_breakdown, is_trick_room_eval_enabled, is_weather_eval_enabled,
+    set_trick_room_eval_enabled, set_weather_eval_enabled,
+};
 use poke_engine::engine::generate_instructions::{
     calculate_both_damage_rolls, generate_instructions_from_move_pair,
 };
@@ -13,8 +16,8 @@ use poke_engine::engine::items::Items;
 use poke_engine::engine::state::{MoveChoice, PokemonVolatileStatus, Terrain, Weather};
 use poke_engine::instruction::{Instruction, StateInstructions};
 use poke_engine::mcts::{
-    perform_mcts, perform_mcts_seeded, perform_mcts_with_diagnostics, MctsDiagnosticResult, MctsResult, MctsSideResult,
-    RootActionTreeStats,
+    perform_mcts_seeded_with_priors, perform_mcts_with_diagnostics, perform_mcts_with_priors,
+    MctsDiagnosticResult, MctsResult, MctsSideResult, RootActionTreeStats,
 };
 use poke_engine::mcts_threaded::perform_mcts_shared_tree;
 use poke_engine::pokemon::PokemonName;
@@ -36,6 +39,7 @@ pub struct PyEvaluationBreakdown {
     pub boosts: f32,
     pub tera: f32,
     pub side_conditions: f32,
+    pub weather: f32,
     pub total: f32,
 }
 
@@ -56,6 +60,7 @@ fn evaluate_state_breakdown(state: PyState) -> PyEvaluationBreakdown {
         boosts: result.boosts,
         tera: result.tera,
         side_conditions: result.side_conditions,
+        weather: result.weather,
         total: result.total,
     }
 }
@@ -65,7 +70,7 @@ fn evaluator_metadata() -> (&'static str, &'static str, &'static str) {
     (
         "poke-engine",
         "0.0.48",
-        "genx-static-v0.0.48-boost-relevance-v1",
+        "genx-static-v0.0.48-weather-v1-mech-v1",
     )
 }
 
@@ -83,6 +88,39 @@ fn evaluator_source() -> &'static str {
 #[pyfunction]
 fn engine_source_sha256() -> &'static str {
     poke_engine::pdl_engine_source_sha256()
+}
+
+#[pyfunction]
+#[pyo3(name = "set_weather_eval_enabled")]
+fn py_set_weather_eval_enabled(enabled: bool) {
+    set_weather_eval_enabled(enabled);
+}
+
+#[pyfunction]
+#[pyo3(name = "get_weather_eval_enabled")]
+fn py_get_weather_eval_enabled() -> bool {
+    is_weather_eval_enabled()
+}
+
+#[pyfunction]
+#[pyo3(name = "set_trick_room_eval_enabled")]
+fn py_set_trick_room_eval_enabled(enabled: bool) {
+    set_trick_room_eval_enabled(enabled);
+}
+
+#[pyfunction]
+#[pyo3(name = "get_trick_room_eval_enabled")]
+fn py_get_trick_room_eval_enabled() -> bool {
+    is_trick_room_eval_enabled()
+}
+
+fn align_priors(side: &Side, options: &[MoveChoice], map: &Option<HashMap<String, f32>>) -> Option<Vec<f32>> {
+    map.as_ref().map(|priors| {
+        options
+            .iter()
+            .map(|opt| *priors.get(&movechoice_to_string(side, opt)).unwrap_or(&0.0))
+            .collect()
+    })
 }
 
 fn movechoice_to_string(side: &Side, move_choice: &MoveChoice) -> String {
@@ -976,6 +1014,10 @@ struct PyMctsRootDiagnostic {
     p95_leaf_depth: f32,
     depth_histogram: Vec<u64>,
     deepest_meaningful_depth: u16,
+    max_turn_depth: u16,
+    mean_turn_depth: f32,
+    median_turn_depth: f32,
+    p90_turn_depth: f32,
 }
 
 fn percentile(sorted: &[u16], quantile: f32) -> f32 {
@@ -1025,6 +1067,14 @@ impl PyMctsRootDiagnostic {
             }
             cursor = end;
         }
+        let mut turn_depths = stats.leaf_turn_depths.clone();
+        turn_depths.sort_unstable();
+        let max_turn_depth = turn_depths.last().copied().unwrap_or(0);
+        let mean_turn_depth = if turn_depths.is_empty() {
+            0.0
+        } else {
+            turn_depths.iter().map(|d| *d as u64).sum::<u64>() as f32 / turn_depths.len() as f32
+        };
         Self {
             action: movechoice_to_string(&state.side_one, &option.move_choice),
             root_visits: option.visits,
@@ -1046,6 +1096,10 @@ impl PyMctsRootDiagnostic {
             p95_leaf_depth: percentile(&depths, 0.95),
             depth_histogram,
             deepest_meaningful_depth,
+            max_turn_depth,
+            mean_turn_depth,
+            median_turn_depth: percentile(&turn_depths, 0.5),
+            p90_turn_depth: percentile(&turn_depths, 0.9),
         }
     }
 }
@@ -1148,11 +1202,15 @@ impl PyIterativeDeepeningResult {
 }
 
 #[pyfunction]
+#[pyo3(signature = (py_state, duration_ms, iterations, threads, s1_priors=None, s2_priors=None, s1_value_biases=None))]
 fn mcts(
     py_state: PyState,
     duration_ms: u64,
     mut iterations: u32,
     threads: usize,
+    s1_priors: Option<HashMap<String, f32>>,
+    s2_priors: Option<HashMap<String, f32>>,
+    s1_value_biases: Option<HashMap<String, f32>>,
 ) -> PyResult<PyMctsResult> {
     let mut state: State = py_state.into();
     let duration = Duration::from_millis(duration_ms);
@@ -1160,12 +1218,24 @@ fn mcts(
     if s1_options.len() <= 1 {
         iterations = 100; // if there's only one option, force a quick exit
     }
+    let s1_vec = align_priors(&state.side_one, &s1_options, &s1_priors);
+    let s2_vec = align_priors(&state.side_two, &s2_options, &s2_priors);
+    let s1_bias_vec = align_priors(&state.side_one, &s1_options, &s1_value_biases);
     let mcts_result = if threads > 1 {
         perform_mcts_shared_tree(
             &mut state, s1_options, s2_options, duration, iterations, threads,
         )
     } else {
-        perform_mcts(&mut state, s1_options, s2_options, duration, iterations)
+        perform_mcts_with_priors(
+            &mut state,
+            s1_options,
+            s2_options,
+            duration,
+            iterations,
+            s1_vec.as_deref(),
+            s2_vec.as_deref(),
+            s1_bias_vec.as_deref(),
+        )
     };
 
     let py_mcts_result = PyMctsResult::from_mcts_result(&mcts_result, &state);
@@ -1195,10 +1265,30 @@ fn mcts_diagnostic(
 }
 
 #[pyfunction]
-fn mcts_seeded(py_state: PyState, iterations: u32, seed: u64) -> PyResult<PyMctsResult> {
+#[pyo3(signature = (py_state, iterations, seed, s1_priors=None, s2_priors=None, s1_value_biases=None))]
+fn mcts_seeded(
+    py_state: PyState,
+    iterations: u32,
+    seed: u64,
+    s1_priors: Option<HashMap<String, f32>>,
+    s2_priors: Option<HashMap<String, f32>>,
+    s1_value_biases: Option<HashMap<String, f32>>,
+) -> PyResult<PyMctsResult> {
     let mut state: State = py_state.into();
     let (s1_options, s2_options) = state.root_get_all_options();
-    let result = perform_mcts_seeded(&mut state, s1_options, s2_options, iterations, seed);
+    let s1_vec = align_priors(&state.side_one, &s1_options, &s1_priors);
+    let s2_vec = align_priors(&state.side_two, &s2_options, &s2_priors);
+    let s1_bias_vec = align_priors(&state.side_one, &s1_options, &s1_value_biases);
+    let result = perform_mcts_seeded_with_priors(
+        &mut state,
+        s1_options,
+        s2_options,
+        iterations,
+        seed,
+        s1_vec.as_deref(),
+        s2_vec.as_deref(),
+        s1_bias_vec.as_deref(),
+    );
     Ok(PyMctsResult::from_mcts_result(&result, &state))
 }
 
@@ -1388,6 +1478,10 @@ fn py_poke_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(evaluator_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(evaluator_source, m)?)?;
     m.add_function(wrap_pyfunction!(engine_source_sha256, m)?)?;
+    m.add_function(wrap_pyfunction!(py_set_weather_eval_enabled, m)?)?;
+    m.add_function(wrap_pyfunction!(py_get_weather_eval_enabled, m)?)?;
+    m.add_function(wrap_pyfunction!(py_set_trick_room_eval_enabled, m)?)?;
+    m.add_function(wrap_pyfunction!(py_get_trick_room_eval_enabled, m)?)?;
     m.add_class::<PyEvaluationBreakdown>()?;
     m.add_class::<PyMctsRootDiagnostic>()?;
     m.add_class::<PyMctsDiagnosticResult>()?;

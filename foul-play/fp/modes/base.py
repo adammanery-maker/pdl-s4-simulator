@@ -8,6 +8,7 @@ from copy import copy, deepcopy
 from pathlib import Path
 
 from fp import constants
+from fp.battle.helpers import normalize_name
 from fp.battle.state import Battle, Battler, LastUsedMove, Pokemon
 from fp.config import FoulPlayConfig
 from fp.constants import BattleType
@@ -289,7 +290,51 @@ async def async_pick_move(battle):
     return format_decision(battle_copy, best_move)
 
 
+def resolve_forced_lead_slot(reserve, forced_lead: str) -> int:
+    """Resolve a forced Team Preview lead (1-based slot or species name) into a 1-based slot."""
+    raw = str(forced_lead).strip()
+    if raw.isdigit():
+        slot = int(raw)
+        if 1 <= slot <= len(reserve):
+            return slot
+        raise ValueError(f"--forced-lead slot {slot} out of range 1..{len(reserve)}")
+    target = normalize_name(raw)
+    if not target:
+        raise ValueError("--forced-lead cannot be empty")
+    exact = [i + 1 for i, pkmn in enumerate(reserve) if normalize_name(pkmn.name) == target]
+    if len(exact) == 1:
+        return exact[0]
+    prefix = [
+        i + 1
+        for i, pkmn in enumerate(reserve)
+        if normalize_name(pkmn.name).startswith(target) or target.startswith(normalize_name(pkmn.name))
+    ]
+    if len(prefix) == 1:
+        return prefix[0]
+    available = [pkmn.name for pkmn in reserve]
+    raise ValueError(f"--forced-lead {forced_lead!r} did not uniquely match reserve {available}")
+
+
 async def handle_team_preview(battle, ps_websocket_client):
+    forced_lead = getattr(FoulPlayConfig, "forced_lead", None)
+    if forced_lead:
+        choice_digit = resolve_forced_lead_slot(battle.user.reserve, forced_lead)
+        pkmn_name = battle.user.reserve[choice_digit - 1].name
+        battle._pdl_next_decision_ordinal = 1
+        battle.user.last_selected_move = LastUsedMove(
+            "teampreview", "switch {}".format(pkmn_name), battle.turn
+        )
+        team_list_indexes = list(range(1, len(battle.user.reserve) + 1))
+        team_list_indexes.remove(choice_digit)
+        message = [
+            "/team {}{}|{}".format(
+                choice_digit, "".join(str(x) for x in team_list_indexes), battle.rqid
+            )
+        ]
+        logger.info("Forced team preview lead: slot %d (%s)", choice_digit, pkmn_name)
+        await ps_websocket_client.send_message(battle.battle_tag, message)
+        return
+
     battle_copy = deepcopy(battle)
     battle_copy.user.active = Pokemon.get_dummy()
     battle_copy.opponent.active = Pokemon.get_dummy()

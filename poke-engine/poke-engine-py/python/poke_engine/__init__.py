@@ -165,6 +165,10 @@ class MctsRootDiagnostic:
     p95_leaf_depth: float
     depth_histogram: list[int]
     deepest_meaningful_depth: int
+    max_turn_depth: int = 0
+    mean_turn_depth: float = 0.0
+    median_turn_depth: float = 0.0
+    p90_turn_depth: float = 0.0
 
     @classmethod
     def _from_rust(cls, value):
@@ -185,6 +189,10 @@ class MctsRootDiagnostic:
             p95_leaf_depth=value.p95_leaf_depth,
             depth_histogram=value.depth_histogram,
             deepest_meaningful_depth=value.deepest_meaningful_depth,
+            max_turn_depth=value.max_turn_depth,
+            mean_turn_depth=value.mean_turn_depth,
+            median_turn_depth=value.median_turn_depth,
+            p90_turn_depth=value.p90_turn_depth,
         )
 
 
@@ -227,7 +235,13 @@ class MctsPathPrefix:
 
 
 def monte_carlo_tree_search(
-    state: State, duration_ms: int = 1000, iterations: int = 0, threads: int = 1
+    state: State,
+    duration_ms: int = 1000,
+    iterations: int = 0,
+    threads: int = 1,
+    s1_priors: dict[str, float] | None = None,
+    s2_priors: dict[str, float] | None = None,
+    s1_value_biases: dict[str, float] | None = None,
 ) -> MctsResult:
     """
     Perform monte-carlo-tree-search on the given state and for the given duration
@@ -243,7 +257,7 @@ def monte_carlo_tree_search(
     :return: the result of the search
     :rtype: MctsResult
     """
-    return MctsResult._from_rust(mcts(state, duration_ms, iterations, threads))
+    return MctsResult._from_rust(mcts(state, duration_ms, iterations, threads, s1_priors, s2_priors, s1_value_biases))
 
 
 def monte_carlo_tree_search_diagnostic(
@@ -263,7 +277,14 @@ def monte_carlo_tree_search_diagnostic(
     )
 
 
-def monte_carlo_tree_search_seeded(state: State, iterations: int, seed: int) -> MctsResult:
+def monte_carlo_tree_search_seeded(
+    state: State,
+    iterations: int,
+    seed: int,
+    s1_priors: dict[str, float] | None = None,
+    s2_priors: dict[str, float] | None = None,
+    s1_value_biases: dict[str, float] | None = None,
+) -> MctsResult:
     """Single-threaded, production-equivalent MCTS with an exact seeded budget.
 
     This is opt-in evaluation plumbing. Ordinary calls retain their existing
@@ -271,7 +292,7 @@ def monte_carlo_tree_search_seeded(state: State, iterations: int, seed: int) -> 
     """
     if iterations < 1:
         raise ValueError("iterations must be positive")
-    return MctsResult._from_rust(mcts_seeded(state, iterations, seed))
+    return MctsResult._from_rust(mcts_seeded(state, iterations, seed, s1_priors, s2_priors, s1_value_biases))
 
 
 def iterative_deepening_expectiminimax(

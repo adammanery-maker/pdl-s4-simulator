@@ -1,6 +1,6 @@
 import type { FoulPlayBeliefData } from '../sampling/foul-play-export';
 
-export type PdlSunPolicy = 'sun-lead-only-v1' | 'sun-sequence-v1';
+export type PdlSunPolicy = 'sun-lead-only-v1' | 'sun-sequence-v1' | 'sun-sequence-v2';
 
 export type TrialStatus = 'completed' | 'tied' | 'rejected' | 'failed' | 'timed_out';
 

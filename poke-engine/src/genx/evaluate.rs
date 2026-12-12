@@ -1,8 +1,28 @@
 use super::abilities::Abilities;
 use super::items::Items;
-use super::state::PokemonVolatileStatus;
+use super::state::{PokemonVolatileStatus, Weather};
 use crate::choices::{Choices, MoveCategory};
 use crate::state::{Pokemon, PokemonStatus, Side, State};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static WEATHER_EVAL_ENABLED: AtomicBool = AtomicBool::new(true);
+static TRICK_ROOM_EVAL_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_weather_eval_enabled(enabled: bool) {
+    WEATHER_EVAL_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_weather_eval_enabled() -> bool {
+    WEATHER_EVAL_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_trick_room_eval_enabled(enabled: bool) {
+    TRICK_ROOM_EVAL_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_trick_room_eval_enabled() -> bool {
+    TRICK_ROOM_EVAL_ENABLED.load(Ordering::Relaxed)
+}
 
 const POKEMON_ALIVE: f32 = 30.0;
 const POKEMON_HP: f32 = 100.0;
@@ -304,7 +324,113 @@ pub fn evaluate(state: &State) -> f32 {
     score -= state.side_two.side_conditions.tailwind as f32 * TAILWIND;
     score -= state.side_two.side_conditions.healing_wish as f32 * HEALING_WISH;
 
+    score += evaluate_weather(state);
+    score += evaluate_trick_room(state);
+
     score
+}
+
+fn evaluate_side_weather_benefit(side: &Side, weather: Weather) -> f32 {
+    let mut raw_benefit = 0.0_f32;
+    let mut iter = side.pokemon.into_iter();
+    while let Some(pkmn) = iter.next() {
+        if pkmn.hp <= 0 || pkmn.maxhp <= 0 {
+            continue;
+        }
+        let hp_ratio = pkmn.hp as f32 / pkmn.maxhp as f32;
+        let is_active = iter.pokemon_index == side.active_index;
+        let delta = match weather {
+            Weather::SUN | Weather::HARSHSUN => match pkmn.ability {
+                Abilities::CHLOROPHYLL => {
+                    28.0 * hp_ratio + if is_active { 14.0 * hp_ratio } else { 0.0 }
+                }
+                Abilities::SOLARPOWER => {
+                    24.0 * hp_ratio + if is_active { 10.0 * hp_ratio } else { 0.0 }
+                }
+                Abilities::PROTOSYNTHESIS => {
+                    16.0 * hp_ratio + if is_active { 6.0 * hp_ratio } else { 0.0 }
+                }
+                Abilities::FLOWERGIFT | Abilities::ORICHALCUMPULSE | Abilities::HARVEST => {
+                    12.0 * hp_ratio
+                }
+                Abilities::DRYSKIN => -15.0 * hp_ratio,
+                _ => 0.0,
+            },
+            Weather::RAIN | Weather::HEAVYRAIN => match pkmn.ability {
+                Abilities::SWIFTSWIM => {
+                    28.0 * hp_ratio + if is_active { 14.0 * hp_ratio } else { 0.0 }
+                }
+                Abilities::RAINDISH | Abilities::DRYSKIN | Abilities::HYDRATION => {
+                    12.0 * hp_ratio
+                }
+                _ => 0.0,
+            },
+            Weather::SAND => match pkmn.ability {
+                Abilities::SANDRUSH => {
+                    28.0 * hp_ratio + if is_active { 14.0 * hp_ratio } else { 0.0 }
+                }
+                Abilities::SANDFORCE | Abilities::SANDVEIL => 12.0 * hp_ratio,
+                _ => 0.0,
+            },
+            Weather::SNOW | Weather::HAIL => match pkmn.ability {
+                Abilities::SLUSHRUSH => {
+                    28.0 * hp_ratio + if is_active { 14.0 * hp_ratio } else { 0.0 }
+                }
+                Abilities::ICEBODY | Abilities::SNOWCLOAK => 12.0 * hp_ratio,
+                _ => 0.0,
+            },
+            Weather::NONE => 0.0,
+        };
+        raw_benefit += delta;
+    }
+    raw_benefit.clamp(-25.0, 45.0)
+}
+
+/// Evaluates active weather symmetrically by net team beneficiary value and remaining turns.
+fn evaluate_weather(state: &State) -> f32 {
+    if !WEATHER_EVAL_ENABLED.load(Ordering::Relaxed) {
+        return 0.0;
+    }
+    let weather = state.weather.weather_type;
+    if weather == Weather::NONE || state.weather.turns_remaining == 0 {
+        return 0.0;
+    }
+    let turn_scale: f32 = if state.weather.turns_remaining < 0 {
+        1.0
+    } else {
+        (state.weather.turns_remaining.clamp(0, 8) as f32) / 5.0
+    };
+    let s1 = evaluate_side_weather_benefit(&state.side_one, weather);
+    let s2 = evaluate_side_weather_benefit(&state.side_two, weather);
+    (s1 - s2) * turn_scale
+}
+
+fn evaluate_side_trick_room_benefit(side: &Side) -> f32 {
+    let mut score = 0.0_f32;
+    let mut iter = side.pokemon.into_iter();
+    while let Some(pkmn) = iter.next() {
+        if pkmn.hp <= 0 || pkmn.maxhp <= 0 {
+            continue;
+        }
+        let hp_ratio = pkmn.hp as f32 / pkmn.maxhp as f32;
+        let slowness = 100.0 - (pkmn.speed.min(180) as f32);
+        score += hp_ratio * slowness * 0.25;
+    }
+    score
+}
+
+fn evaluate_trick_room(state: &State) -> f32 {
+    if !TRICK_ROOM_EVAL_ENABLED.load(Ordering::Relaxed)
+        || !state.trick_room.active
+        || state.trick_room.turns_remaining <= 0
+    {
+        return 0.0;
+    }
+    let diff = (evaluate_side_trick_room_benefit(&state.side_one)
+        - evaluate_side_trick_room_benefit(&state.side_two))
+    .clamp(-35.0, 35.0);
+    let turn_scale = (state.trick_room.turns_remaining.clamp(0, 5) as f32) / 4.0;
+    diff * turn_scale
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -315,6 +441,7 @@ pub struct EvaluationBreakdown {
     pub boosts: f32,
     pub tera: f32,
     pub side_conditions: f32,
+    pub weather: f32,
     pub total: f32,
 }
 
@@ -372,6 +499,8 @@ pub fn evaluate_breakdown(state: &State) -> EvaluationBreakdown {
         result.side_conditions += sign * side.side_conditions.tailwind as f32 * TAILWIND;
         result.side_conditions += sign * side.side_conditions.healing_wish as f32 * HEALING_WISH;
     }
+    result.weather = evaluate_weather(state);
+    result.side_conditions += evaluate_trick_room(state);
     result.total = evaluate(state);
     result
 }
@@ -379,7 +508,12 @@ pub fn evaluate_breakdown(state: &State) -> EvaluationBreakdown {
 #[cfg(test)]
 mod tests {
     use super::evaluate;
+    use super::super::abilities::Abilities;
+    use super::super::items::Items;
+    use super::super::state::Weather;
     use crate::choices::Choices;
+    use crate::engine::generate_instructions::generate_instructions_from_move_pair;
+    use crate::engine::state::MoveChoice;
     use crate::state::{PokemonIndex, PokemonMoveIndex, State};
 
     fn state_with_active_moves(moves: &[Choices]) -> State {
@@ -442,5 +576,119 @@ mod tests {
 
         assert_eq!(evaluate(&state), 0.0);
         assert_eq!(evaluate(&state), evaluate(&state));
+    }
+
+    #[test]
+    fn weather_eval_zero_without_beneficiaries() {
+        let mut state = State::default();
+        state.weather.weather_type = Weather::SUN;
+        state.weather.turns_remaining = 5;
+        assert_eq!(evaluate(&state), 0.0);
+    }
+
+    #[test]
+    fn weather_eval_rewards_sun_chlorophyll_and_scales_with_turns() {
+        let mut state_bench_5 = State::default();
+        state_bench_5.side_one.pokemon[PokemonIndex::P1].ability = Abilities::CHLOROPHYLL;
+        state_bench_5.weather.weather_type = Weather::SUN;
+        state_bench_5.weather.turns_remaining = 5;
+
+        let mut state_bench_8 = state_bench_5.clone();
+        state_bench_8.weather.turns_remaining = 8;
+
+        let mut state_bench_1 = state_bench_5.clone();
+        state_bench_1.weather.turns_remaining = 1;
+
+        let mut state_active_5 = State::default();
+        state_active_5.side_one.pokemon[PokemonIndex::P0].ability = Abilities::CHLOROPHYLL;
+        state_active_5.weather.weather_type = Weather::SUN;
+        state_active_5.weather.turns_remaining = 5;
+
+        let score_1 = evaluate(&state_bench_1);
+        let score_5 = evaluate(&state_bench_5);
+        let score_8 = evaluate(&state_bench_8);
+        let score_active = evaluate(&state_active_5);
+
+        assert!(score_1 > 0.0);
+        assert!(score_5 > score_1);
+        assert!(score_8 > score_5);
+        assert!(score_active > score_5);
+    }
+
+    #[test]
+    fn weather_eval_symmetric_penalizes_opponent_solar_power() {
+        let mut state = State::default();
+        state.side_two.pokemon[PokemonIndex::P1].ability = Abilities::SOLARPOWER;
+        state.weather.weather_type = Weather::SUN;
+        state.weather.turns_remaining = 5;
+        assert!(evaluate(&state) < 0.0);
+    }
+
+    #[test]
+    fn sunny_day_duration_respects_heat_rock() {
+        let mut heat_rock_state = state_with_active_moves(&[Choices::SUNNYDAY]);
+        heat_rock_state.side_one.pokemon[PokemonIndex::P0].item = Items::HEATROCK;
+        let hr_res = generate_instructions_from_move_pair(
+            &mut heat_rock_state,
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            &MoveChoice::None,
+            false,
+        );
+        let mut hr_after = state_with_active_moves(&[Choices::SUNNYDAY]);
+        hr_after.side_one.pokemon[PokemonIndex::P0].item = Items::HEATROCK;
+        hr_after.apply_instructions(&hr_res[0].instruction_list);
+        assert_eq!(hr_after.weather.weather_type, Weather::SUN);
+        assert_eq!(hr_after.weather.turns_remaining, 7);
+
+        let mut normal_state = state_with_active_moves(&[Choices::SUNNYDAY]);
+        normal_state.side_one.pokemon[PokemonIndex::P0].item = Items::LEFTOVERS;
+        let norm_res = generate_instructions_from_move_pair(
+            &mut normal_state,
+            &MoveChoice::Move(PokemonMoveIndex::M0),
+            &MoveChoice::None,
+            false,
+        );
+        let mut norm_after = state_with_active_moves(&[Choices::SUNNYDAY]);
+        norm_after.side_one.pokemon[PokemonIndex::P0].item = Items::LEFTOVERS;
+        norm_after.apply_instructions(&norm_res[0].instruction_list);
+        assert_eq!(norm_after.weather.weather_type, Weather::SUN);
+        assert_eq!(norm_after.weather.turns_remaining, 4);
+    }
+
+    #[test]
+    fn weather_eval_can_be_toggled_atomically() {
+        let mut state = state_with_active_moves(&[Choices::SPLASH]);
+        state.side_one.pokemon[PokemonIndex::P0].ability = Abilities::CHLOROPHYLL;
+        state.weather.weather_type = Weather::SUN;
+        state.weather.turns_remaining = 5;
+
+        super::set_weather_eval_enabled(true);
+        let with_weather = super::evaluate_breakdown(&state);
+        assert!(with_weather.weather > 0.0);
+
+        super::set_weather_eval_enabled(false);
+        let without_weather = super::evaluate_breakdown(&state);
+        assert_eq!(without_weather.weather, 0.0);
+        assert_eq!(without_weather.pokemon, with_weather.pokemon);
+        assert_eq!(without_weather.total, with_weather.total - with_weather.weather);
+
+        super::set_weather_eval_enabled(true);
+    }
+
+    #[test]
+    fn trick_room_eval_rewards_slower_team_when_enabled() {
+        let mut state = State::default();
+        state.side_one.pokemon[PokemonIndex::P0].speed = 35;
+        state.side_two.pokemon[PokemonIndex::P0].speed = 135;
+        state.trick_room.active = true;
+        state.trick_room.turns_remaining = 4;
+
+        super::set_trick_room_eval_enabled(false);
+        assert_eq!(evaluate(&state), 0.0);
+
+        super::set_trick_room_eval_enabled(true);
+        let enabled_score = evaluate(&state);
+        assert!(enabled_score > 0.0);
+        super::set_trick_room_eval_enabled(false);
     }
 }

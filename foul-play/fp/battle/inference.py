@@ -649,6 +649,13 @@ def update_dataset_possibilities(
             allow_emptying=False,  # never completely empty smogon stats
         )
 
+    if getattr(battle.mode, "posterior", None) is not None and getattr(
+        battle.mode, "observe_posterior_damage", None
+    ) is not None:
+        battle.mode.observe_posterior_damage(
+            battle, check_type, damage_dealt, bot_went_first, check_lower_bound
+        )
+
 
 def check_heavydutyboots(battle, msg_lines):
     side_to_check = battle.opponent

@@ -545,3 +545,235 @@ def test_enabled_policy_rejects_wrong_scope(
 
     with pytest.raises(ValueError, match="adam-03-sun-drednaw"):
         FoulPlayConfig.validate_config()
+
+
+def test_manual_sunny_day_tracks_heat_rock_8_turns():
+    from fp.battle.protocol import weather as protocol_weather
+
+    battle_hr = _battle(active="whimsicott", turn=4, sun=False)
+    battle_hr.user.active.item = "heatrock"
+    move(battle_hr, ["", "move", "p1a: Whimsicott", "Sunny Day", "p1a: Whimsicott"])
+    protocol_weather(battle_hr, ["", "-weather", "SunnyDay"])
+    assert battle_hr.weather == constants.Weather.SUN
+    assert battle_hr.weather_turns_remaining == 8
+    assert battle_hr.weather_source == "user:whimsicott"
+
+    battle_no_hr = _battle(active="whimsicott", turn=4, sun=False)
+    battle_no_hr.user.active.item = "rockyhelmet"
+    move(battle_no_hr, ["", "move", "p1a: Whimsicott", "Sunny Day", "p1a: Whimsicott"])
+    protocol_weather(battle_no_hr, ["", "-weather", "SunnyDay"])
+    assert battle_no_hr.weather == constants.Weather.SUN
+    assert battle_no_hr.weather_turns_remaining == 5
+
+
+def test_sun_v2_config_allows_gen9pdls4_without_candidate_id(monkeypatch):
+    monkeypatch.setattr(FoulPlayConfig, "pokemon_format", "gen9pdls4")
+    monkeypatch.setattr(FoulPlayConfig, "pdl_team_id", "adam")
+    monkeypatch.setattr(FoulPlayConfig, "pdl_candidate_id", None, raising=False)
+    monkeypatch.setattr(FoulPlayConfig, "pdl_sun_policy", "sun-sequence-v2", raising=False)
+    monkeypatch.setattr(FoulPlayConfig, "pdl_belief_data", "pdl-belief-all-teams.json")
+    monkeypatch.setattr(FoulPlayConfig, "offline_runtime", True)
+    monkeypatch.setattr(FoulPlayConfig, "websocket_uri", "ws://127.0.0.1:8001/showdown/websocket", raising=False)
+    monkeypatch.setattr(FoulPlayConfig, "local_no_security", True)
+    monkeypatch.setattr(FoulPlayConfig, "search_engine", "mcts")
+    monkeypatch.setattr(FoulPlayConfig, "action_policy", "argmax")
+    monkeypatch.setattr(FoulPlayConfig, "bot_mode", BotModes.accept_challenge, raising=False)
+
+    FoulPlayConfig.validate_config()
+
+
+def _base_v2_safety(**overrides):
+    base = {
+        "scovillain_alive": True,
+        "scovillain_hp_pct": 1.0,
+        "scovillain_after_sr_hp_pct": 1.0,
+        "scovillain_spa_boost": 0,
+        "scovillain_outspeeds_opp_in_sun": True,
+        "opp_max_dmg_to_scovillain_pct": 0.15,
+        "opp_max_priority_dmg_to_scovillain_pct": 0.0,
+        "opp_locked_passive": False,
+        "opp_can_status_cripple_scovillain": False,
+        "setter_gets_sunny_day_off": True,
+        "setter_facing_lethal": False,
+        "setter_hp_pct": 1.0,
+        "setter_has_pivot_or_encore": True,
+        "active_slow_pivot_safe": False,
+        "active_survives_or_first": True,
+        "opp_active_is_sun_abuser": False,
+        "opp_healthy_sun_abusers": False,
+        "scovillain_guaranteed_ohkos_opp": False,
+        "opp_last_move_passive": False,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_sun_v2_rule1_free_force_switch_and_fast_pivot_gate():
+    battle = _battle(active="whimsicott", turn=6, sun=True)
+    battle.weather_turns_remaining = 6
+    battle.force_switch = True
+    ctx = capture_sun_policy_context(battle)
+
+    # Free force-switch in Sun when safe -> boosts switch scovillain
+    support = {"switch scovillain": 0.25, "switch uxie": 0.45, "switch incineroar": 0.30}
+    eligible, ev = apply_sun_policy("sun-sequence-v2", ctx, support, safety=_base_v2_safety())
+    assert max(eligible, key=eligible.get) == "switch scovillain"
+    assert abs(sum(eligible.values()) - 1.0) < 1e-6
+
+    # Threatened by lethal priority -> does not boost switch scovillain
+    eligible_prio, _ = apply_sun_policy(
+        "sun-sequence-v2", ctx, support, safety=_base_v2_safety(opp_max_priority_dmg_to_scovillain_pct=0.80)
+    )
+    assert eligible_prio == support
+
+    # Fast-pivot forceSwitch (opponent pending move) into heavy damage -> dampens switch scovillain
+    battle.user.last_used_move = LastUsedMove("whimsicott", "uturn", 6)
+    battle.opponent.last_used_move = LastUsedMove("hoopa", "shadowball", 5)
+    ctx_pivot = capture_sun_policy_context(battle)
+    assert ctx_pivot["opponentPendingMoveOnPivot"] is True
+    eligible_fast, _ = apply_sun_policy(
+        "sun-sequence-v2",
+        ctx_pivot,
+        {"switch scovillain": 0.50, "switch incineroar": 0.50},
+        safety=_base_v2_safety(opp_max_dmg_to_scovillain_pct=0.90),
+    )
+    assert eligible_fast["switch scovillain"] < eligible_fast["switch incineroar"]
+
+
+def test_sun_v2_rule2_boosts_parting_shot_and_slow_pivot():
+    battle = _battle(active="incineroar", turn=6, sun=True)
+    battle.weather_turns_remaining = 6
+    ctx = capture_sun_policy_context(battle)
+    support = {"partingshot": 0.35, "knockoff": 0.65}
+    eligible, _ = apply_sun_policy("sun-sequence-v2", ctx, support, safety=_base_v2_safety())
+    assert max(eligible, key=eligible.get) == "partingshot"
+
+
+def test_sun_v2_rule3_dampens_unsafe_hard_switch_and_boosts_safe_hard_switch():
+    battle = _battle(active="uxie", turn=6, sun=True)
+    battle.weather_turns_remaining = 6
+    ctx = capture_sun_policy_context(battle)
+    support = {"switch scovillain": 0.45, "knockoff": 0.55}
+
+    # Unsafe hard switch (Hoopa Shadow Ball chunks 90%) -> dampened
+    unsafe, _ = apply_sun_policy(
+        "sun-sequence-v2", ctx, support, safety=_base_v2_safety(opp_max_dmg_to_scovillain_pct=0.90)
+    )
+    assert unsafe["switch scovillain"] < unsafe["knockoff"]
+
+    # Verified safe hard switch (Encored passive) -> boosted
+    safe, _ = apply_sun_policy(
+        "sun-sequence-v2",
+        ctx,
+        support,
+        safety=_base_v2_safety(opp_locked_passive=True, opp_max_dmg_to_scovillain_pct=0.0),
+    )
+    assert max(safe, key=safe.get) == "switch scovillain"
+
+
+def test_sun_v2_rule4_sac_for_sun():
+    battle = _battle(active="whimsicott", turn=6, sun=False)
+    ctx = capture_sun_policy_context(battle)
+    support = {"sunnyday": 0.20, "moonblast": 0.80}
+    eligible, _ = apply_sun_policy(
+        "sun-sequence-v2",
+        ctx,
+        support,
+        safety=_base_v2_safety(setter_facing_lethal=True, setter_gets_sunny_day_off=True),
+    )
+    assert max(eligible, key=eligible.get) == "sunnyday"
+
+
+def test_sun_v2_rule5_growth_safety():
+    battle = _battle(active="scovillain", turn=7, sun=True)
+    battle.weather_turns_remaining = 5
+    ctx = capture_sun_policy_context(battle)
+    support = {"growth": 0.45, "flamethrower": 0.55}
+
+    safe, _ = apply_sun_policy(
+        "sun-sequence-v2",
+        ctx,
+        support,
+        safety=_base_v2_safety(opp_max_dmg_to_scovillain_pct=0.20, scovillain_guaranteed_ohkos_opp=False),
+    )
+    assert max(safe, key=safe.get) == "growth"
+
+    unsafe, _ = apply_sun_policy(
+        "sun-sequence-v2",
+        ctx,
+        support,
+        safety=_base_v2_safety(opp_max_dmg_to_scovillain_pct=0.95),
+    )
+    assert unsafe["growth"] < unsafe["flamethrower"]
+
+
+def test_sun_v2_generalizes_to_greg_venusaur_and_charizard():
+    from fp.pdl.sun_policy import _find_primary_sun_abuser, _sr_chip_fraction
+
+    battle = _battle(active="screamtail", turn=6, sun=True)
+    battle.weather_turns_remaining = 6
+    venusaur = _pokemon("venusaur")
+    venusaur.ability = "chlorophyll"
+    venusaur.types = ["grass", "poison"]
+    charizard = _pokemon("charizard")
+    charizard.ability = "solarpower"
+    charizard.types = ["fire", "flying"]
+    milotic = _pokemon("milotic")
+    milotic.ability = "marvelscale"
+    battle.user.reserve = [venusaur, charizard, milotic]
+
+    # Stealth Rock chip is type-aware (50% Charizard, 12.5% Venusaur, 0% with Boots)
+    assert _sr_chip_fraction(charizard) == pytest.approx(0.50)
+    assert _sr_chip_fraction(venusaur) == pytest.approx(0.125)
+    charizard.item = "heavydutyboots"
+    assert _sr_chip_fraction(charizard) == pytest.approx(0.0)
+    charizard.item = "choicespecs"
+
+    # Primary abuser prefers Chlorophyll Venusaur while healthy, falls back to Solar Power Charizard
+    assert _find_primary_sun_abuser(battle.user) is venusaur
+    venusaur.hp = 0
+    venusaur.fainted = True
+    assert _find_primary_sun_abuser(battle.user) is charizard
+
+    # Rule 1 free force-switch boosts switch venusaur for Greg
+    battle.force_switch = True
+    ctx = capture_sun_policy_context(battle)
+    support = {"switch venusaur": 0.25, "switch milotic": 0.45, "switch charizard": 0.30}
+    venusaur_safety = _base_v2_safety(
+        abuser_species="venusaur",
+        abuser_alive=True,
+        abuser_hp_pct=1.0,
+        abuser_after_sr_hp_pct=0.875,
+        abuser_outspeeds_opp_in_sun=True,
+        opp_max_dmg_to_abuser_pct=0.15,
+        opp_max_priority_dmg_to_abuser_pct=0.0,
+    )
+    eligible, _ = apply_sun_policy("sun-sequence-v2", ctx, support, safety=venusaur_safety)
+    assert max(eligible, key=eligible.get) == "switch venusaur"
+
+    # Rule 5 Growth setup works on Venusaur under Sun
+    battle_v = _battle(active="venusaur", turn=7, sun=True)
+    battle_v.weather_turns_remaining = 5
+    ctx_v = capture_sun_policy_context(battle_v)
+    eligible_g, _ = apply_sun_policy(
+        "sun-sequence-v2",
+        ctx_v,
+        {"growth": 0.45, "gigadrain": 0.55},
+        safety=venusaur_safety,
+    )
+    assert max(eligible_g, key=eligible_g.get) == "growth"
+
+    # Non-Sun team has no primary Sun abuser and v2 is a clean no-op
+    non_sun = _battle(active="milotic", turn=6, sun=True)
+    non_sun.user.reserve = [_pokemon("sandslash"), _pokemon("pawmot")]
+    assert _find_primary_sun_abuser(non_sun.user) is None
+    support_noop = {"recover": 0.6, "surf": 0.4}
+    out_noop, _ = apply_sun_policy(
+        "sun-sequence-v2",
+        capture_sun_policy_context(non_sun),
+        support_noop,
+        safety={"abuser_alive": False, "scovillain_alive": False},
+    )
+    assert out_noop == support_noop
+
+

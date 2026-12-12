@@ -171,7 +171,15 @@ class TeamDatasets(FullSetDatasets):
             )
         self._add_to_pkmn_sets({pkmn_name: sets_dict[pkmn_name]})
 
-    def get_all_remaining_sets(self, pkmn: Pokemon) -> list[PredictedPokemonSet]:
+    def get_all_remaining_sets(
+        self,
+        pkmn: Pokemon,
+        *,
+        match_ability: bool = True,
+        match_item: bool = True,
+        speed_check: bool = True,
+        tera_check: bool = True,
+    ) -> list[PredictedPokemonSet]:
         if not self.pkmn_sets:
             return []
 
@@ -179,10 +187,10 @@ class TeamDatasets(FullSetDatasets):
         for pkmn_set in self.get_pkmn_sets_from_pkmn_name(pkmn):
             if pkmn_set.full_set_pkmn_can_have_set(
                 pkmn,
-                match_ability=True,
-                match_item=True,
-                speed_check=True,
-                tera_check=True,
+                match_ability=match_ability,
+                match_item=match_item,
+                speed_check=speed_check,
+                tera_check=tera_check,
             ):
                 remaining_sets.append(pkmn_set)
 

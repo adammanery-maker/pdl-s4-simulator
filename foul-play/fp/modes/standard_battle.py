@@ -1,10 +1,11 @@
+from copy import deepcopy
 import json
 import logging
 
 from fp import constants
 from fp.battle.inference import is_opponent
 from fp.battle.protocol import process_battle_updates
-from fp.battle.helpers import maximum_ev
+from fp.battle.helpers import calculate_stats, maximum_ev
 from fp.config import FoulPlayConfig
 from fp.constants import BattleType
 from fp.data.sets import SmogonSets, TeamDatasets
@@ -19,6 +20,7 @@ from fp.modes.base import (
     get_first_request_json,
 )
 from fp.search import standard_battles
+from fp.search.poke_engine_helpers import poke_engine_get_damage_rolls
 from fp.websocket_client import PSWebsocketClient
 
 logger = logging.getLogger(__name__)
@@ -40,7 +42,10 @@ class StandardBattleMode(BattleMode):
             self.team_datasets = PdlTeamDatasets(belief)
             self.smogon_sets = PdlBeliefSmogonSets(belief)
             self.posterior = (
-                PdlPosterior.from_belief_data(belief)
+                PdlPosterior.from_belief_data(
+                    belief,
+                    allow_splicing=(getattr(FoulPlayConfig, "pdl_posterior_splice", "off") == "on"),
+                )
                 if FoulPlayConfig.pdl_belief_engine in {"posterior-shadow", "posterior"}
                 else None
             )
@@ -169,43 +174,166 @@ class StandardBattleMode(BattleMode):
         turn = battle.turn
         try:
             observed = self._posterior_observed.setdefault(
-                species, {"moves": set(), "item": None, "ability": None}
+                species,
+                {
+                    "moves": set(),
+                    "item": None,
+                    "ability": None,
+                    "tera": None,
+                    "impossible_items": set(),
+                    "impossible_abilities": set(),
+                    "cannot_have_choice": False,
+                    "speed_range": (0.0, float("inf")),
+                },
             )
             for move in active.publicly_known_moves - observed["moves"]:
                 self.posterior.apply_revealed_move(species, move, turn=turn)
             observed["moves"].update(active.publicly_known_moves)
-            # Item-removal messages leave the public-known flag set while the
-            # current item becomes None.  That is evidence that the old item
-            # was revealed, not a new direct "item: none" reveal.
-            if active.publicly_known_item and active.item and observed["item"] != active.item:
-                self.posterior.apply_revealed_item(species, active.item, turn=turn)
-                observed["item"] = active.item
+            # Item-removal messages leave the public-known flag set while active.item
+            # becomes None and active.removed_item holds the consumed/knocked item.
+            revealed_item = (
+                active.item
+                if (active.item and active.item != constants.UNKNOWN_ITEM)
+                else getattr(active, "removed_item", None)
+            )
+            if active.publicly_known_item and revealed_item and observed["item"] != revealed_item:
+                self.posterior.apply_revealed_item(species, revealed_item, turn=turn)
+                observed["item"] = revealed_item
             if active.publicly_known_ability and active.ability and observed["ability"] != active.ability:
                 self.posterior.apply_revealed_ability(species, active.ability, turn=turn)
                 observed["ability"] = active.ability
+            if active.terastallized and active.tera_type and observed["tera"] != active.tera_type:
+                self.posterior.apply_revealed_tera(species, active.tera_type, turn=turn)
+                observed["tera"] = active.tera_type
+            for imp_item in (getattr(active, "impossible_items", ()) or set()) - observed["impossible_items"]:
+                self.posterior.apply_impossible_item(species, imp_item, turn=turn)
+                observed["impossible_items"].add(imp_item)
+            for imp_abil in (getattr(active, "impossible_abilities", ()) or set()) - observed["impossible_abilities"]:
+                self.posterior.apply_impossible_ability(species, imp_abil, turn=turn)
+                observed["impossible_abilities"].add(imp_abil)
+            if not getattr(active, "can_have_choice_item", True) and not observed["cannot_have_choice"]:
+                self.posterior.apply_cannot_have_choice(species, constants.CHOICE_ITEMS, turn=turn)
+                observed["cannot_have_choice"] = True
+            old_min, old_max = observed["speed_range"]
+            cur_min = float(active.speed_range.min)
+            cur_max = float(active.speed_range.max)
+            if cur_min > old_min or cur_max < old_max:
+                candidate_speeds = {}
+                for pc in self.posterior.all_candidates(species):
+                    cand = pc.candidate
+                    raw_spe = calculate_stats(
+                        active.base_stats, active.level, nature=cand.nature, evs=cand.evs
+                    )[constants.SPEED]
+                    if cand.item == "choicescarf" and active.item != "choicescarf":
+                        raw_spe = int(raw_spe * 1.5)
+                    candidate_speeds[pc.key] = int(raw_spe)
+                if cur_min > old_min and cur_min > 0:
+                    self.posterior.apply_speed_order(
+                        species,
+                        candidate_speeds,
+                        reference_speed=int(cur_min),
+                        opponent_moved_first=True,
+                        turn=turn,
+                    )
+                if cur_max < old_max and cur_max < float("inf"):
+                    self.posterior.apply_speed_order(
+                        species,
+                        candidate_speeds,
+                        reference_speed=max(1, int(cur_max)),
+                        opponent_moved_first=False,
+                        turn=turn,
+                    )
+                observed["speed_range"] = (cur_min, cur_max)
             if FoulPlayConfig.pdl_belief_engine == "posterior":
-                weights = self.posterior.weights(species)
-                self.team_datasets.apply_posterior_weights(species, weights)
-                self.smogon_sets.apply_posterior_weights(species, weights)
+                if getattr(self.posterior, "_allow_splicing", False):
+                    active_cands = self.posterior.for_species(species)
+                    self.team_datasets.apply_posterior_candidates(species, active_cands)
+                    self.smogon_sets.apply_posterior_candidates(species, active_cands)
+                else:
+                    weights = self.posterior.weights(species)
+                    self.team_datasets.apply_posterior_weights(species, weights)
+                    self.smogon_sets.apply_posterior_weights(species, weights)
             trace = json.dumps({
                 "turn": turn, "species": species,
                 "engine": FoulPlayConfig.pdl_belief_engine,
                 "weights": self.posterior.weights(species),
                 "evidence": [record.__dict__ for record in self.posterior.evidence_for(species)],
                 "fallbackUsed": self.posterior.fallback_used(species),
+                "splicedCount": self.posterior.spliced_count(species),
             }, sort_keys=True)
             logger.info(f"PDL_BELIEF_TRACE {trace}")
         except KeyError:
             # A non-rostered illusion or unsupported form must not affect play.
             logger.info(f"PDL_BELIEF_TRACE {json.dumps({'turn': turn, 'species': species, 'unsupported': True}, sort_keys=True)}")
 
+    def observe_posterior_damage(self, battle, check_type, damage_dealt, bot_went_first, check_lower_bound):
+        if self.posterior is None or battle.opponent.active is None:
+            return
+        active = battle.opponent.active
+        species = active.name
+        try:
+            candidates = self.posterior.for_species(species)
+            if len(candidates) <= 1:
+                return
+            likelihoods = {}
+            impossible_items = set(getattr(active, "impossible_items", ()) or ())
+            can_have_choice = bool(getattr(active, "can_have_choice_item", True))
+            for pc in candidates:
+                cand = pc.candidate
+                if cand.item in impossible_items or (not can_have_choice and cand.item in constants.CHOICE_ITEMS):
+                    likelihoods[pc.key] = 0.01
+                    continue
+                battle_copy = deepcopy(battle)
+                if not battle.opponent.active.ability:
+                    battle_copy.opponent.active.ability = cand.ability
+                if battle.opponent.active.item == constants.UNKNOWN_ITEM:
+                    battle_copy.opponent.active.item = cand.item
+                battle_copy.opponent.active.set_spread(
+                    cand.nature, ",".join(str(x) for x in cand.evs)
+                )
+                if check_type == "damage_received":
+                    opp_move = constants.DO_NOTHING_MOVE if bot_went_first else battle_copy.opponent.last_used_move.move
+                    dmg, _ = poke_engine_get_damage_rolls(battle_copy, damage_dealt.move, opp_move, bot_went_first)
+                    target_maxhp = max(1, battle_copy.opponent.active.max_hp)
+                else:
+                    _, dmg = poke_engine_get_damage_rolls(
+                        battle_copy, battle_copy.user.last_selected_move.move, damage_dealt.move, bot_went_first
+                    )
+                    target_maxhp = max(1, battle_copy.user.active.max_hp)
+                max_dmg = float(dmg[1] if (damage_dealt.crit and len(dmg) > 1) else dmg[0])
+                actual_dmg = float(damage_dealt.percent_damage) * target_maxhp
+                tol = 0.025 * target_maxhp + battle_copy.opponent.active.level / 20.0
+                if max_dmg <= 0:
+                    likelihoods[pc.key] = 0.01
+                    continue
+                rolls = [int(max_dmg * pct / 100.0) for pct in range(85, 101)]
+                matching = sum(
+                    1 for r in rolls
+                    if (not check_lower_bound or r >= actual_dmg - tol) and r <= actual_dmg + tol
+                )
+                # Keep a small positive floor so slight EV/spread variance reweights without collapsing the pool
+                likelihoods[pc.key] = max(0.01, matching / 16.0)
+            self.posterior.apply_damage_likelihood(species, likelihoods, turn=battle.turn)
+            if FoulPlayConfig.pdl_belief_engine == "posterior":
+                if getattr(self.posterior, "_allow_splicing", False):
+                    active_cands = self.posterior.for_species(species)
+                    self.team_datasets.apply_posterior_candidates(species, active_cands)
+                    self.smogon_sets.apply_posterior_candidates(species, active_cands)
+                else:
+                    weights = self.posterior.weights(species)
+                    self.team_datasets.apply_posterior_weights(species, weights)
+                    self.smogon_sets.apply_posterior_weights(species, weights)
+        except Exception as exc:
+            logger.debug("Posterior damage likelihood skipped for %s: %s", species, exc)
+
     def search_params(self, battle):
         opponent_active_num_moves = len(battle.opponent.active.moves)
         in_time_pressure = (
             battle.time_remaining is not None and battle.time_remaining <= 60
         )
+        adaptive_doubling = getattr(FoulPlayConfig, "pdl_adaptive_world_doubling", True)
 
-        if (
+        if adaptive_doubling and (
             battle.team_preview
             or (battle.opponent.active.hp > 0 and opponent_active_num_moves == 0)
             or opponent_active_num_moves < 3

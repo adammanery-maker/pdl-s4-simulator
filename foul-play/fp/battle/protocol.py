@@ -1358,6 +1358,28 @@ def weather(battle, split_msg):
     logger.info("Weather {} is active".format(weather_name))
     battle.weather = weather_name
 
+    # Manual weather moves emit `|-weather|<name>` (len 3) rather than `[from] ability:...|[of]...` (len 5),
+    # so infer the setter from whichever side used the matching weather move on this turn.
+    if side is None and split_msg[-1] != "[upkeep]" and weather_name != "none":
+        weather_move_map = {
+            constants.Weather.SUN: {"sunnyday"},
+            constants.Weather.RAIN: {"raindance"},
+            constants.Weather.SAND: {"sandstorm"},
+            constants.Weather.HAIL: {"hail", "snowscape", "chillyreception"},
+            constants.Weather.SNOW: {"hail", "snowscape", "chillyreception"},
+        }
+        matching_moves = weather_move_map.get(weather_name, set())
+        for cand_side, cand_name in ((battle.user, "user"), (battle.opponent, "opponent")):
+            lum = getattr(cand_side, "last_used_move", None)
+            if (
+                lum is not None
+                and lum.turn == battle.turn
+                and normalize_name(lum.move or "") in matching_moves
+            ):
+                side = cand_side
+                side_name = cand_name
+                break
+
     if weather_name == "none":
         logger.info("Resetting weather source to None")
         battle.weather_source = None
@@ -2397,10 +2419,29 @@ def process_battle_updates(battle: Battle):
         if battle.opponent.active is not None:
             active = battle.opponent.active
             opponent_before = (active, active.item, active.ability, frozenset(m.name for m in active.moves))
+        user_before = None
+        if battle.user.active is not None:
+            u_active = battle.user.active
+            user_before = (u_active, u_active.item, u_active.ability)
 
         function_to_call = battle_modifiers_lookup.get(action)
         if function_to_call is not None:
             function_to_call(battle, split_msg)
+
+        if battle.user.active is not None:
+            u_active = battle.user.active
+            if action == "move" and len(split_msg) > 3 and not is_opponent(battle, split_msg):
+                u_active.publicly_known_moves.add(normalize_name(split_msg[3].strip()))
+            elif len(split_msg) > 2 and not is_opponent(battle, split_msg):
+                if action in {"-item", "-enditem"} or any(p.startswith("[from] item:") for p in split_msg):
+                    u_active.publicly_known_item = True
+                if action in {"-ability", "-endability"} or any(p.startswith("[from] ability:") for p in split_msg):
+                    u_active.publicly_known_ability = True
+            if user_before is not None and user_before[0] is u_active:
+                if u_active.item != user_before[1]:
+                    u_active.publicly_known_item = True
+                if u_active.ability != user_before[2]:
+                    u_active.publicly_known_ability = True
 
         if battle.opponent.active is not None:
             active = battle.opponent.active
