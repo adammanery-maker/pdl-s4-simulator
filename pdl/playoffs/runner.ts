@@ -21,9 +21,8 @@ import {
 	type PublicUsageData,
 } from './adaptation';
 import {
-	applySeason4SeedsToPool,
+	buildSeason4RealisticPool,
 	cloneSeasonEvidence,
-	pickHabitualLead,
 	loadSeason4SeedBundle,
 	type Season4SeedBundle,
 } from './s4-seeder';
@@ -213,10 +212,10 @@ export async function runAdaptiveSeries(
 	const seedB = seasonSeeds.byCoach.get(toID(spec.sideB));
 	let poolA: CoachTeamVariant[] = spec.seedPoolA?.length
 		? spec.seedPoolA.map(v => ({ ...v }))
-		: applySeason4SeedsToPool(spec.sideA, loadInitialCoachPool(spec.sideA, catalog, baseBelief), seedA, baseBelief, usage);
+		: buildSeason4RealisticPool(spec.sideA, seedA, baseBelief, usage, loadInitialCoachPool(spec.sideA, catalog, baseBelief));
 	let poolB: CoachTeamVariant[] = spec.seedPoolB?.length
 		? spec.seedPoolB.map(v => ({ ...v }))
-		: applySeason4SeedsToPool(spec.sideB, loadInitialCoachPool(spec.sideB, catalog, baseBelief), seedB, baseBelief, usage);
+		: buildSeason4RealisticPool(spec.sideB, seedB, baseBelief, usage, loadInitialCoachPool(spec.sideB, catalog, baseBelief));
 
 	const observedA: Record<string, ObservedSpeciesEvidence> = cloneSeasonEvidence(seedA);
 	const observedB: Record<string, ObservedSpeciesEvidence> = cloneSeasonEvidence(seedB);
@@ -341,10 +340,6 @@ export async function runAdaptiveSeries(
 					foulPlayRoot: options.foulRoot,
 					artifact,
 					sunPolicies: Object.keys(sunPolicies).length ? sunPolicies : undefined,
-					forcedLeads: {
-						p1: pickHabitualLead(p1Var.exported, forward ? seedA : seedB, `${trialId}|lead1`),
-						p2: pickHabitualLead(p2Var.exported, forward ? seedB : seedA, `${trialId}|lead2`),
-					},
 					searchTimeMs: options.searchTimeMs,
 					beliefSamples: 1,
 					beliefEngine: 'posterior',

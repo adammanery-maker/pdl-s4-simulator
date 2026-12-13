@@ -482,8 +482,14 @@ export function evolveCoachPool(input: EvolveCoachInput): { nextPool: CoachTeamV
 	const leagueTeam = teams.find(t => t.id === slug)!;
 	const captains = captainsByCoach.get(slug) || new Set<string>();
 
-	// 1. Update weights
-	const scored = input.pool.map(v => ({ ...v, weight: Number((variantScore(v) ** 2.2 * 10).toFixed(4)) }));
+	// 1. Update weights (preserve starting S4 recency weight until a lineup has >= 4 games)
+	const scored = input.pool.map(v => {
+		const perfWeight = variantScore(v) ** 1.8 * 10;
+		const priorWeight = Math.max(0.4, Math.min(2.0, v.weight || 1));
+		const blend = Math.min(1, v.games / 4);
+		const nextWeight = blend * perfWeight + (1 - blend) * (priorWeight * 3.0);
+		return { ...v, weight: Number(nextWeight.toFixed(4)) };
+	});
 	scored.sort((a, b) => variantScore(b) - variantScore(a) || b.wins - a.wins);
 
 	// Record top promoted lineup
@@ -496,11 +502,11 @@ export function evolveCoachPool(input: EvolveCoachInput): { nextPool: CoachTeamV
 		});
 	}
 
-	// 2. Prune worst bottom lineups (keep at least 5)
+	// 2. Prune worst bottom lineups only after >= 4 games (never delete after a 2-game R1 sample)
 	let active = [...scored];
 	while (active.length > 7) {
 		const bottom = active[active.length - 1];
-		if (bottom.games >= 2 && variantScore(bottom) < variantScore(active[0]) * 0.88) {
+		if (bottom.games >= 4 && variantScore(bottom) < variantScore(active[0]) * 0.85) {
 			active.pop();
 			events.push({
 				round: input.round,
@@ -514,7 +520,12 @@ export function evolveCoachPool(input: EvolveCoachInput): { nextPool: CoachTeamV
 	}
 
 	const existingHashes = new Set(active.map(v => v.teamHash));
-	const parent = active[0];
+	// Cap active children per parent at 2 so one lucky R1 lineup cannot clone itself 6 times
+	const childCounts = new Map<string, number>();
+	for (const v of active) {
+		if (v.parentId) childCounts.set(v.parentId, (childCounts.get(v.parentId) || 0) + 1);
+	}
+	const parent = active.find(v => (childCounts.get(v.id) || 0) < 2) || active[0];
 	const parentSets = Teams.import(parent.exported)!;
 	const newVariants: CoachTeamVariant[] = [];
 
@@ -625,7 +636,13 @@ export function evolveCoachPool(input: EvolveCoachInput): { nextPool: CoachTeamV
 					const u = input.usage.species[toID(s.species)];
 					if (!u || !u.items.length) continue;
 					const curItem = toID(s.item || '');
-					const altItem = u.items.find(it => toID(it.name) !== curItem);
+					const statusCount = s.moves.filter(m => Dex.moves.get(m).category === 'Status' && !['trick', 'switcheroo'].includes(toID(m))).length;
+					const altItem = u.items.find(it => {
+						const id = toID(it.name);
+						if (id === curItem) return false;
+						if (statusCount >= 2 && ['choiceband', 'choicescarf', 'choicespecs'].includes(id)) return false;
+						return true;
+					});
 					if (!altItem) continue;
 					const cloned = parentSets.map(x => ({ ...x, evs: { ...x.evs }, moves: [...x.moves] }));
 					const oldItem = cloned[idx].item || 'None';

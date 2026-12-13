@@ -100,12 +100,26 @@ describe('PDL S4 playoff adaptation engine', () => {
 		assert(adam.speciesEvidence.scovillain.items.mirrorherb >= 1, 'Adam Scovillain should record Mirror Herb from S4');
 		assert.equal(adam.speciesEvidence.scovillain.items.blacksludge, undefined, 'Tricked Black Sludge must not poison Adam Scovillain');
 
+		const { Teams } = require('../../../dist/sim/teams');
+		const { toID } = require('../../../dist/sim/dex');
 		for (const slug of ['adam', 'zander', 'jordan', 'steve', 'nick', 'greg', 'connor', 'jon']) {
 			const basePool = loadInitialCoachPool(slug, catalog, belief);
 			const seededPool = applySeason4SeedsToPool(slug, basePool, bundle.byCoach.get(slug), belief, usage);
-			assert(seededPool.length >= basePool.length, `${slug} seeded pool should keep all presets`);
+			assert.equal(seededPool.length, 8, `${slug} realistic S4 pool should have 8 teams`);
 			const s4Variants = seededPool.filter(v => v.id.includes('-s4-'));
-			assert(s4Variants.length >= 1, `${slug} should seed at least 1 real validated S4 squad`);
+			assert(s4Variants.length >= 6, `${slug} should build primarily from real S4 squads & usage`);
+			const seenSpecies = new Set();
+			for (const v of seededPool) {
+				for (const s of Teams.import(v.exported)) seenSpecies.add(toID(s.species));
+			}
+			for (const r of belief.teams[slug].roster) {
+				assert(seenSpecies.has(toID(r.species)), `${slug} pool must cover all 10 roster mons (missing ${r.species})`);
+			}
+			if (slug === 'adam') {
+				const scovCount = seededPool.filter(v => /Scovillain/i.test(v.exported)).length;
+				const golemCount = seededPool.filter(v => /Golem/i.test(v.exported)).length;
+				assert(scovCount > golemCount, `Adam Scovillain (${scovCount}) must appear more than Golem (${golemCount})`);
+			}
 		}
 	});
 
